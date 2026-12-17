@@ -456,8 +456,45 @@ function BackupTab() {
     }
   }
 
+  const handleExportJson = async () => {
+    const result = await window.ipcRenderer.invoke('export-backup-json')
+    if (result.success) {
+      setMessage(`Saved ${result.rows} records to ${result.filePath}`)
+      setTimeout(() => setMessage(''), 8000)
+    } else if (!result.canceled) {
+      setMessage(result.message || 'Export failed')
+    }
+  }
+
+  const handleImportJson = async () => {
+    if (!confirm('Importing REPLACES everything in this app (products, customers, invoices, purchases, users, settings) with the contents of the file.\n\nA safety copy of the current data is saved first. Continue?')) return
+    const result = await window.ipcRenderer.invoke('import-backup-json')
+    if (result.success) {
+      alert(`Imported ${result.rows} records. The app will now reload - please log in again.\n\nA copy of the previous data was saved in the list below.`)
+      window.location.reload()
+    } else if (!result.canceled) {
+      setMessage(result.message || 'Import failed')
+    }
+  }
+
   return (
     <div className="bg-white rounded-lg shadow p-6 max-w-4xl">
+      <div className="border rounded-lg p-4 mb-6 bg-gray-50">
+        <h3 className="font-bold mb-1">Portable JSON Backup</h3>
+        <p className="text-sm text-gray-500 mb-3">
+          Export everything (products, customers, invoices, purchases, returns, ledger, users and settings) to one .json file.
+          Importing that file on this or another computer replaces all data so it matches the file exactly.
+          The file includes login password hashes - keep it private.
+        </p>
+        <div className="flex gap-3">
+          <button onClick={handleExportJson} className="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700">
+            Export JSON
+          </button>
+          <button onClick={handleImportJson} className="bg-orange-600 text-white px-4 py-2 rounded hover:bg-orange-700">
+            Import JSON (replaces all data)
+          </button>
+        </div>
+      </div>
       <div className="flex justify-between items-center mb-4">
         <h2 className="text-xl font-bold">Backup & Restore</h2>
         <button onClick={handleCreateBackup} className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">

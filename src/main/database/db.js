@@ -365,6 +365,15 @@ class ShopDatabase {
     return this.db.transaction(fn);
   }
 
+  pragma(str) {
+    return this.db.pragma(str);
+  }
+
+  // Consistent copy of the live database (safe with WAL), resolves when written
+  backup(destPath) {
+    return this.db.backup(destPath);
+  }
+
   close() {
     this.db.close();
   }

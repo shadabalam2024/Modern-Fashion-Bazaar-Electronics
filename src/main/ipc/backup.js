@@ -2,11 +2,79 @@ const fs = require('fs');
 const path = require('path');
 const { app } = require('electron');
 const { dialog } = require('electron');
-const { checkPermission } = require('../session');
+const { checkPermission, clearSession } = require('../session');
 const { buildInventoryWorkbook } = require('../excelExport');
+const { buildBackup, applyBackup, restoreLogo } = require('../jsonBackup');
 const Database = require('better-sqlite3');
 
+const MAX_JSON_BYTES = 200 * 1024 * 1024;
+
 module.exports = (ipcMain, db) => {
+  // Export everything to one portable .json file the user picks a location for
+  ipcMain.handle('export-backup-json', async (event) => {
+    const denied = checkPermission(event, 'admin');
+    if (denied) return denied;
+    try {
+      const stamp = new Date().toISOString().slice(0, 10);
+      const result = await dialog.showSaveDialog({
+        title: 'Export Backup (JSON)',
+        defaultPath: `modern-fashion-bazaar-backup-${stamp}.json`,
+        filters: [{ name: 'JSON Backup', extensions: ['json'] }]
+      });
+      if (result.canceled || !result.filePath) return { success: false, canceled: true };
+
+      const backup = buildBackup(db, app.getVersion());
+      fs.writeFileSync(result.filePath, JSON.stringify(backup));
+      const rows = Object.values(backup.tables).reduce((n, t) => n + t.length, 0);
+      return { success: true, filePath: result.filePath, tables: Object.keys(backup.tables).length, rows };
+    } catch (error) {
+      return { success: false, message: error.message };
+    }
+  });
+
+  // Replace ALL data with the contents of a JSON backup. The file is chosen in the main
+  // process (never a path sent from the renderer), a safety copy of the current database
+  // is saved first, and the swap is all-or-nothing.
+  ipcMain.handle('import-backup-json', async (event) => {
+    const denied = checkPermission(event, 'admin');
+    if (denied) return denied;
+    try {
+      const picked = await dialog.showOpenDialog({
+        title: 'Import Backup (JSON)',
+        properties: ['openFile'],
+        filters: [{ name: 'JSON Backup', extensions: ['json'] }]
+      });
+      if (picked.canceled || !picked.filePaths?.length) return { success: false, canceled: true };
+
+      const filePath = picked.filePaths[0];
+      if (fs.statSync(filePath).size > MAX_JSON_BYTES) {
+        return { success: false, message: 'File is too large to be a shop backup' };
+      }
+      let data;
+      try {
+        data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      } catch (e) {
+        return { success: false, message: 'This file is not valid JSON' };
+      }
+
+      // Safety copy first, so a wrong file can always be undone from Backup & Restore
+      const backupDir = path.join(app.getPath('userData'), 'backups');
+      if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const safetyPath = path.join(backupDir, `shop-backup-before-json-import-${stamp}.db`);
+      await db.backup(safetyPath);
+
+      const counts = applyBackup(db, data);
+      restoreLogo(db, data, app.getPath('userData'));
+
+      // Users/roles were replaced, so the current login may no longer exist - make them log in again
+      clearSession(event.sender.id);
+      return { success: true, ...counts, safetyPath };
+    } catch (error) {
+      return { success: false, message: error.message };
+    }
+  });
+
   // Create backup
   ipcMain.handle('create-backup', async (event) => {
     const denied = checkPermission(event, 'admin');
