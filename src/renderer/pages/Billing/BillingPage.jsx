@@ -306,7 +306,7 @@ export default function BillingPage() {
   // bills made before the type was recorded count as tax invoices when they carry GST
   const typeOf = (inv) => inv.invoice_type || (inv.gst_amount > 0 ? 'tax' : 'plain')
   const filteredHistory = invoiceHistory.filter(inv =>
-    (historyType === 'all' || typeOf(inv) === historyType) &&
+    (historyType === 'all' || (historyType === 'returned' ? inv.returned_qty > 0 : typeOf(inv) === historyType)) &&
     (!historySearch.trim() ||
     inv.bill_number.toLowerCase().includes(historySearch.trim().toLowerCase()) ||
     (inv.customer_name || '').toLowerCase().includes(historySearch.trim().toLowerCase()))
@@ -884,7 +884,7 @@ export default function BillingPage() {
               <div>
                 <h2 className="text-xl font-bold mb-2">Sales History</h2>
                 <div className="flex rounded border overflow-hidden text-sm w-fit">
-                  {[['all', 'All'], ['tax', 'Tax Invoice'], ['plain', 'Invoice']].map(([value, label], i) => (
+                  {[['all', 'All'], ['tax', 'Tax Invoice'], ['plain', 'Invoice'], ['returned', 'Returns']].map(([value, label], i) => (
                     <button key={value} type="button" onClick={() => setHistoryType(value)}
                       className={`px-4 py-1.5 ${i > 0 ? 'border-l' : ''} ${historyType === value ? 'bg-blue-600 text-white' : 'bg-white text-gray-600'}`}>
                       {label}
@@ -949,7 +949,7 @@ export default function BillingPage() {
 
       {viewingInvoice && (
         <div className="fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center z-20">
-          <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-lg max-h-[80vh] overflow-y-auto">
+          <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-2xl max-h-[80vh] overflow-y-auto">
             <div className="flex justify-between items-start mb-4">
               <div>
                 <h2 className="text-xl font-bold font-mono">{viewingInvoice.bill_number}</h2>
@@ -968,9 +968,10 @@ export default function BillingPage() {
               <thead>
                 <tr className="border-b text-left">
                   <th className="py-2">Product</th>
-                  <th className="py-2 text-center">Qty</th>
                   <th className="py-2 text-right">Price</th>
-                  <th className="py-2 text-right">Subtotal</th>
+                  <th className="py-2 text-center">Qty</th>
+                  <th className="py-2 text-right">Discount</th>
+                  <th className="py-2 text-right">Total</th>
                 </tr>
               </thead>
               <tbody>
@@ -984,9 +985,10 @@ export default function BillingPage() {
                         </span>
                       )}
                     </td>
+                    <td className="py-2 text-right whitespace-nowrap">₹{inr(item.unit_price, 2)}</td>
                     <td className="py-2 text-center">{item.quantity}</td>
-                    <td className="py-2 text-right">₹{inr(item.unit_price)}</td>
-                    <td className="py-2 text-right">₹{inr(item.subtotal, 2)}</td>
+                    <td className="py-2 text-right whitespace-nowrap">{item.discount > 0 ? `-₹${inr(item.discount, 2)}` : '-'}</td>
+                    <td className="py-2 text-right whitespace-nowrap">₹{inr(item.subtotal, 2)}</td>
                   </tr>
                 ))}
               </tbody>
