@@ -97,8 +97,16 @@ function computeLedger(db, from, to) {
       SELECT COALESCE(SUM(total_amount - COALESCE(gst_amount, 0)), 0) AS net
       FROM invoices WHERE DATE(invoice_date) BETWEEN ? AND ?
     `).get(from, to).net;
+    // A return reverses its sale like a credit note: at the taxable value, without GST. Where the
+    // invoice's prices already include GST the refund includes it too, so it is carved out the same
+    // way the sale's GST was; where GST was added on top the refund is already the taxable value.
     const refunds = db.prepare(`
-      SELECT COALESCE(SUM(refund_amount), 0) AS total FROM returns WHERE DATE(return_date) BETWEEN ? AND ?
+      SELECT COALESCE(SUM(CASE
+        WHEN i.gst_inclusive = 1 THEN r.refund_amount / (1 + COALESCE(i.gst_rate, 0) / 100.0)
+        ELSE r.refund_amount
+      END), 0) AS total
+      FROM returns r JOIN invoices i ON i.id = r.invoice_id
+      WHERE DATE(r.return_date) BETWEEN ? AND ?
     `).get(from, to).total;
     const soldCost = db.prepare(`
       SELECT COALESCE(SUM(ii.quantity * p.cost_price), 0) AS cost
