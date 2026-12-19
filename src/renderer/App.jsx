@@ -14,6 +14,7 @@ import ReturnsPage from './pages/Returns/ReturnsPage'
 import DailyClosingPage from './pages/DailyClosing/DailyClosingPage'
 import AnalyticsPage from './pages/Analytics/AnalyticsPage'
 import LedgerPage from './pages/Ledger/LedgerPage'
+import ActivityPage from './pages/Activity/ActivityPage'
 import SettingsPage from './pages/Settings/SettingsPage'
 import InvoicePrint from './pages/InvoicePrint'
 
@@ -34,6 +35,7 @@ function AuthGate() {
         <Route path="/daily-closing" element={<DailyClosingPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
         <Route path="/ledger" element={<LedgerPage />} />
+        <Route path="/activity" element={<ActivityPage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Routes>
     </HashRouter>

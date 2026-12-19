@@ -140,6 +140,22 @@ class ShopDatabase {
         after_json TEXT
       );
 
+      -- Activity log (what was done in the shop software, by whom and when; written by main/activityLog.js)
+      CREATE TABLE IF NOT EXISTS activity_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at DATETIME DEFAULT (datetime('now', 'localtime')),
+        user_id INTEGER,
+        username TEXT,
+        category TEXT NOT NULL,
+        action TEXT NOT NULL,
+        reference TEXT,
+        summary TEXT,
+        amount REAL,
+        entity TEXT,
+        entity_id INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at);
+
       -- Returns table (a return event against one invoice; may cover several line items)
       CREATE TABLE IF NOT EXISTS returns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

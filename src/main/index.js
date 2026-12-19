@@ -14,6 +14,7 @@ const returnsHandler = require('./ipc/returns');
 const closingHandler = require('./ipc/closing');
 const demoHandler = require('./ipc/demo');
 const ledgerHandler = require('./ipc/ledger');
+const { wrapIpc, backfill: backfillActivity, registerActivityIpc } = require('./activityLog');
 const { checkPermission, requireLoginOrTrusted, markTrusted, unmarkTrusted } = require('./session');
 const { openPdfPreview, showPdfPreview } = require('./printPreview');
 const { buildInventoryHtml } = require('./inventoryPrint');
@@ -117,19 +118,24 @@ app.on('ready', async () => {
   db = new Database();
   db.initialize();
 
-  // Register IPC handlers
-  authHandler(ipcMain, db);
-  invoiceHandler(ipcMain, db);
-  inventoryHandler(ipcMain, db);
-  purchaseHandler(ipcMain, db);
-  customerHandler(ipcMain, db);
-  analyticsHandler(ipcMain, db);
-  settingsHandler(ipcMain, db);
-  backupHandler(ipcMain, db);
-  returnsHandler(ipcMain, db);
-  closingHandler(ipcMain, db);
-  demoHandler(ipcMain, db);
-  ledgerHandler(ipcMain, db);
+  // Fill the activity log with what happened before it existed (only the first time)
+  backfillActivity(db);
+
+  // Register IPC handlers. Every action the activity log cares about is recorded as it succeeds.
+  const loggedIpc = wrapIpc(ipcMain, db);
+  authHandler(loggedIpc, db);
+  invoiceHandler(loggedIpc, db);
+  inventoryHandler(loggedIpc, db);
+  purchaseHandler(loggedIpc, db);
+  customerHandler(loggedIpc, db);
+  analyticsHandler(loggedIpc, db);
+  settingsHandler(loggedIpc, db);
+  backupHandler(loggedIpc, db);
+  returnsHandler(loggedIpc, db);
+  closingHandler(loggedIpc, db);
+  demoHandler(loggedIpc, db);
+  ledgerHandler(loggedIpc, db);
+  registerActivityIpc(ipcMain, db);
 
   ipcMain.handle('print-invoice', (event, invoiceId) => {
     const denied = checkPermission(event, 'billing');
