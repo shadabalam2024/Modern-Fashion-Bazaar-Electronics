@@ -20,6 +20,9 @@ export function invoiceTaxBreakup(invoice) {
     return {
       ...item,
       rateWithoutTax: inclusive ? item.unit_price / (1 + rate / 100) : item.unit_price,
+      // the discount was typed against the price with GST; without GST it sits beside a rate without GST
+      discountWithoutTax: inclusive ? (item.discount || 0) / (1 + rate / 100) : (item.discount || 0),
+      taxable: lineTaxable, // rate x qty - discount, without GST: what the GST is charged on
       tax,
       amount: lineTaxable + tax
     }

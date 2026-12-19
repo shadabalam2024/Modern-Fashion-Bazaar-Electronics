@@ -89,6 +89,10 @@ export default function InvoicePrint({ invoiceId }) {
     const isTax = invoice.invoice_type ? invoice.invoice_type === 'tax' : !!shop.gst_number
     const hasHsn = tax.lines.some(l => l.hsn_code)
     const hasItemDiscount = tax.lines.some(l => l.discount > 0)
+    // Tax invoice with GST in the prices: keep the usual layout (rate without GST, tax, amount). A discount is already
+    // taken off the rate shown (rate x qty = the amount GST is charged on), and is listed in the totals instead.
+    const foldDiscount = tax.inclusive && isTax && hasItemDiscount
+    const showDisc = hasItemDiscount && !foldDiscount
     const money = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     const th = { padding: '6px 6px', borderBottom: '2px solid #000', borderTop: '1px solid #000', textAlign: 'left', fontSize: 11, letterSpacing: 0.3 }
     const td = { padding: '7px 6px', verticalAlign: 'top', borderBottom: '1px solid #e5e5e5' }
@@ -162,7 +166,7 @@ export default function InvoicePrint({ invoiceId }) {
               {hasHsn && <th style={th}>HSN</th>}
               <th style={{ ...th, ...right }}>QTY.</th>
               <th style={{ ...th, ...right }}>RATE</th>
-              {hasItemDiscount && <th style={{ ...th, ...right }}>DISC.</th>}
+              {showDisc && <th style={{ ...th, ...right }}>DISC.</th>}
               {isTax && <th style={{ ...th, ...right }}>TAX</th>}
               <th style={{ ...th, ...right }}>AMOUNT</th>
             </tr>
@@ -174,8 +178,8 @@ export default function InvoicePrint({ invoiceId }) {
                 <td style={td}>{l.product_name}</td>
                 {hasHsn && <td style={td}>{l.hsn_code || ''}</td>}
                 <td style={{ ...td, ...right, whiteSpace: 'nowrap' }}>{l.quantity} PCS</td>
-                <td style={{ ...td, ...right }}>{money(l.rateWithoutTax)}</td>
-                {hasItemDiscount && <td style={{ ...td, ...right }}>{l.discount > 0 ? money(l.discount) : '-'}</td>}
+                <td style={{ ...td, ...right }}>{money(foldDiscount ? l.taxable / l.quantity : l.rateWithoutTax)}</td>
+                {showDisc && <td style={{ ...td, ...right }}>{l.discount > 0 ? money(l.discountWithoutTax) : '-'}</td>}
                 {isTax && (
                   <td style={{ ...td, ...right }}>
                     {money(l.tax)}
@@ -188,7 +192,7 @@ export default function InvoicePrint({ invoiceId }) {
             <tr style={{ fontWeight: 'bold', pageBreakInside: 'avoid' }}>
               <td style={{ padding: '8px 6px', borderTop: '2px solid #000' }} colSpan={hasHsn ? 3 : 2}>SUBTOTAL</td>
               <td style={{ padding: '8px 6px', borderTop: '2px solid #000', ...right }}>{tax.qtyTotal}</td>
-              <td style={{ padding: '8px 6px', borderTop: '2px solid #000' }} colSpan={hasItemDiscount ? 2 : 1}></td>
+              <td style={{ padding: '8px 6px', borderTop: '2px solid #000' }} colSpan={showDisc ? 2 : 1}></td>
               {isTax && <td style={{ padding: '8px 6px', borderTop: '2px solid #000', ...right }}>{tax.taxColumnTotal != null ? `₹${money(tax.taxColumnTotal)}` : ''}</td>}
               <td style={{ padding: '8px 6px', borderTop: '2px solid #000', ...right }}>₹{money(tax.amountsTotal)}</td>
             </tr>
@@ -215,6 +219,7 @@ export default function InvoicePrint({ invoiceId }) {
             )}
           </div>
           <div style={{ width: 290 }}>
+            {foldDiscount && row('Discount given (already in the rates)', `₹${money(itemDiscounts)}`)}
             {tax.invoiceDiscount > 0 && row('Subtotal', `₹${money(tax.amountsTotal)}`)}
             {tax.invoiceDiscount > 0 && row('Discount', `-₹${money(tax.invoiceDiscount)}`)}
             {isTax && tax.gst > 0 && row('Taxable Amount', `₹${money(tax.taxable)}`)}
