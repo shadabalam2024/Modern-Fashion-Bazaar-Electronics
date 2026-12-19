@@ -664,7 +664,7 @@ export default function InventoryPage() {
 
       {itemHistory && (
         <div className="fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center z-20">
-          <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-6xl max-h-[88vh] overflow-y-auto">
+          <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-[96vw] max-h-[88vh] overflow-y-auto">
             <div className="flex justify-between items-start mb-4">
               <div>
                 <h2 className="text-xl font-bold">Item History</h2>
@@ -679,8 +679,9 @@ export default function InventoryPage() {
               // rupees with a minus sign in front for negatives (returns, losses)
               const money = (n) => (n < 0 ? '-' : '') + `₹${inr(Math.abs(n), 2)}`
               const rows = itemHistory.rows.filter(r => historyFilter === 'all'
-                || (historyFilter === 'purchases' && (r.type === 'purchase' || r.type === 'supplier_return'))
-                || (historyFilter === 'sales' && (r.type === 'sale' || r.type === 'sale_return')))
+                || (historyFilter === 'purchases' && r.type === 'purchase')
+                || (historyFilter === 'sales' && r.type === 'sale')
+                || (historyFilter === 'returns' && (r.type === 'sale_return' || r.type === 'supplier_return')))
               const cards = [
                 ['Units bought', inr(s.bought_qty)],
                 ['Total purchase cost', `₹${inr(s.bought_total, 2)}`],
@@ -700,17 +701,17 @@ export default function InventoryPage() {
                     ))}
                   </div>
                   <p className="text-xs text-gray-400 mb-3">
-                    Current cost ₹{inr(s.cost_price, 2)} (average landed cost) · current selling price ₹{inr(s.selling_price, 2)}. Each sale reads left to right, per piece: Price (no GST) less Discount = Sold at (no GST); GST is charged on that, giving Sold at (with GST). Then Qty x Sold at (with GST) = Total (what the customer paid). Profit / Loss = (Sold at - Landed) x Qty. The discount is taken off the price with GST, so it takes a bit more than its face value off what you earn. GST collected: ₹{inr(s.sold_gst || 0, 2)}.
+                    Current cost ₹{inr(s.cost_price, 2)} (average landed cost) · current selling price ₹{inr(s.selling_price, 2)}. Each sale reads like the printed bill, per piece: Rate (after the discount, without GST) + Tax = Price (1 pc); Qty x Price = Total (what the customer paid). Profit / Loss = (Rate - Landed) x Qty. Hover a Rate to see the price and discount it came from. GST collected: ₹{inr(s.sold_gst || 0, 2)}.
                   </p>
                   <div className="flex rounded border overflow-hidden text-sm w-fit mb-3">
-                    {[['all', 'All'], ['purchases', 'Purchases'], ['sales', 'Sales']].map(([key, label]) => (
+                    {[['all', 'All'], ['purchases', 'Purchases'], ['sales', 'Sales'], ['returns', 'Returns']].map(([key, label]) => (
                       <button key={key} onClick={() => setHistoryFilter(key)}
                         className={`px-4 py-1.5 ${historyFilter === key ? 'bg-blue-600 text-white' : 'bg-white hover:bg-gray-50'}`}>{label}</button>
                     ))}
                   </div>
                   {rows.length === 0 ? <p className="text-gray-400 py-6 text-center">Nothing recorded yet</p> : (
                     <div className="overflow-x-auto">
-                      <table className="w-full min-w-[1400px] text-sm border-collapse">
+                      <table className="w-full min-w-[1100px] text-sm border-collapse">
                         <thead>
                           <tr className="border-b text-left">
                             <th className="py-2 px-2">Date</th>
@@ -719,14 +720,12 @@ export default function InventoryPage() {
                             <th className="py-2 px-2">Ref</th>
                             <th className="py-2 px-2 text-right" title="Supplier price per unit">Cost</th>
                             <th className="py-2 px-2 text-right" title="Purchases: cost + GST + transport per unit. Sales: the item's current cost, which profit is worked out from">Landed</th>
-                            <th className="py-2 px-2 text-right" title="Selling price per unit, never including GST">Price (no GST)</th>
-                            <th className="py-2 px-2 text-right" title="Discount on one piece, without GST (item discount plus its share of any bill discount)">Discount / piece</th>
-                            <th className="py-2 px-2 text-right" title="Sold at less discount, without GST: what the shop really earns on one piece">Sold at (no GST)</th>
-                            <th className="py-2 px-2 text-right" title="GST on one piece, worked out on Sold at">GST / piece</th>
-                            <th className="py-2 px-2 text-right" title="Sold at + GST: what the customer pays for one piece">Sold at (with GST)</th>
+                            <th className="py-2 px-2 text-right" title="The rate on the printed bill: one piece after the discount, without GST. Hover a rate to see the price and discount it came from">Rate</th>
+                            <th className="py-2 px-2 text-right" title="GST on one piece, worked out on the rate">Tax</th>
+                            <th className="py-2 px-2 text-right" title="Rate + Tax: what the customer pays for one piece">Price (1 pc)</th>
                             <th className="py-2 px-2 text-right">Qty</th>
                             <th className="py-2 px-2 text-right" title="Qty x Sold at (with GST): what the bill shows for this line (purchases: landed cost x qty)">Total</th>
-                            <th className="py-2 px-2 text-right" title="(Sold at - Landed) x Qty (a return gives the cost back only if restocked)">Profit / Loss</th>
+                            <th className="py-2 px-3 text-right whitespace-nowrap sticky right-0 bg-white shadow-[-6px_0_6px_-6px_rgba(0,0,0,0.25)]" title="(Rate - Landed) x Qty (a return gives the cost back only if restocked)">Profit / Loss</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -740,14 +739,12 @@ export default function InventoryPage() {
                               <td className="py-2 px-2 text-gray-500 whitespace-nowrap">{r.ref}</td>
                               <td className="py-2 px-2 text-right">{r.unit_cost != null ? `₹${inr(r.unit_cost, 2)}` : '—'}</td>
                               <td className="py-2 px-2 text-right">{r.landed_cost != null ? `₹${inr(r.landed_cost, 2)}` : '—'}</td>
-                              <td className="py-2 px-2 text-right">{isSaleRow(r) ? `₹${inr(r.price, 2)}` : '—'}</td>
-                              <td className="py-2 px-2 text-right">{isSaleRow(r) ? `₹${inr(r.discount_unit, 2)}` : '—'}</td>
-                              <td className="py-2 px-2 text-right">{isSaleRow(r) ? `₹${inr(r.final_price, 2)}` : '—'}</td>
+                              <td className="py-2 px-2 text-right" title={isSaleRow(r) ? `Price ₹${inr(r.price, 2)} less discount ₹${inr(r.discount_unit, 2)} per piece` : undefined}>{isSaleRow(r) ? `₹${inr(r.final_price, 2)}` : '—'}</td>
                               <td className="py-2 px-2 text-right">{isSaleRow(r) ? `₹${inr(r.gst_unit, 2)}` : '—'}</td>
                               <td className="py-2 px-2 text-right">{isSaleRow(r) ? `₹${inr(r.final_price + r.gst_unit, 2)}` : '—'}</td>
                               <td className="py-2 px-2 text-right">{r.qty}</td>
                               <td className="py-2 px-2 text-right font-medium">{money(r.total)}</td>
-                              <td className={`py-2 px-2 text-right font-bold whitespace-nowrap ${r.profit == null ? 'text-gray-400' : r.profit < 0 ? 'text-red-600' : 'text-green-700'}`}>
+                              <td className={`py-2 px-3 text-right font-bold whitespace-nowrap sticky right-0 bg-white shadow-[-6px_0_6px_-6px_rgba(0,0,0,0.25)] ${r.profit == null ? 'text-gray-400' : r.profit < 0 ? 'text-red-600' : 'text-green-700'}`}>
                                 {r.profit == null ? '—' : money(r.profit)}
                               </td>
                             </tr>
