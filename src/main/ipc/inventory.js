@@ -227,27 +227,76 @@ module.exports = (ipcMain, db) => {
         WHERE pri.product_id = ?
       `).all(productId);
 
+      // A bill's line total can still contain GST (prices that include it) and an invoice-level discount, so each
+      // line's share of the bill is worked out the way the invoice itself was: the amount without GST is what is
+      // earned, GST is shown separately, and profit is the amount without GST less cost (same as the Account page).
+      const billShare = (r) => {
+        const base = r.inv_sub - (r.disc || 0);                      // bill amount after discount, before GST is added on
+        const w = r.inv_sub > 0 ? r.line / r.inv_sub : 0;            // this line's share of the bill
+        const exGst = (r.incl ? base - r.gst : base) * w;            // what the shop earns on this line
+        // discount on this line = the discount typed on the line + its share of any discount on the whole bill
+        return { exGst, gst: r.gst * w, discount: (r.item_disc || 0) + (r.disc || 0) * w };
+      };
+      // Per-unit price chain as shown on screen: price without GST -> GST on it -> final price (what one unit
+      // costs the customer before any discount). Where the bill's prices include GST the typed price is the
+      // final price and the GST is carved out of it; otherwise the typed price is already without GST.
+      const unitPricing = (r) => {
+        const rate = r.rate || 0;
+        const exUnit = r.incl ? r.list_price / (1 + rate / 100) : r.list_price;
+        const gstUnit = exUnit * rate / 100;
+        return { exUnit, gstUnit, finalUnit: exUnit + gstUnit };
+      };
+      const billColumns = `
+               ii.unit_price AS list_price, COALESCE(ii.discount, 0) AS item_disc, ii.subtotal AS line, COALESCE(i.discount_amount, 0) AS disc, COALESCE(i.gst_amount, 0) AS gst,
+               COALESCE(i.gst_inclusive, 0) AS incl, COALESCE(i.gst_rate, 0) AS rate,
+               (SELECT SUM(subtotal) FROM invoice_items WHERE invoice_id = i.id) AS inv_sub`;
+
       const sales = db.prepare(`
         SELECT 'sale' AS type, i.invoice_date AS date, 'Bill ' || i.bill_number AS ref,
-               COALESCE(c.name, 'Walk-in customer') AS party, ii.quantity AS qty, ii.unit_price AS price, ii.subtotal AS total
+               COALESCE(c.name, 'Walk-in customer') AS party, ii.quantity AS qty, ${billColumns}
         FROM invoice_items ii
         JOIN invoices i ON i.id = ii.invoice_id
         LEFT JOIN customers c ON c.id = i.customer_id
         WHERE ii.product_id = ?
-      `).all(productId).map(r => ({ ...r, unit_cost: null, landed_cost: cost, profit: r.total - r.qty * cost }));
+      `).all(productId).map(r => {
+        const { exGst, gst } = billShare(r);
+        const u = unitPricing(r);
+        const total = exGst + gst;
+        // per piece: Sold at (no GST) - discount = final price (no GST); GST on that; qty x (final + GST) = total
+        const finalUnit = r.qty ? exGst / r.qty : 0;
+        return { type: r.type, date: r.date, ref: r.ref, party: r.party, qty: r.qty, unit_cost: null, landed_cost: cost,
+                 price: u.exUnit, discount_unit: u.exUnit - finalUnit, final_price: finalUnit, gst_unit: r.qty ? gst / r.qty : 0,
+                 ex_gst: exGst, gst, total, cost_total: r.qty * cost, profit: exGst - r.qty * cost };
+      });
 
       const saleReturns = db.prepare(`
         SELECT 'sale_return' AS type, r.return_date AS date, 'Return ' || r.return_number AS ref,
-               COALESCE(c.name, 'Walk-in customer') AS party, -ri.quantity AS qty, ri.unit_price AS price, -ri.subtotal AS total
+               COALESCE(c.name, 'Walk-in customer') AS party, ri.quantity AS ret_qty, ri.subtotal AS refund, ri.restocked AS restocked,
+               ii.quantity AS qty, ${billColumns}
         FROM return_items ri
         JOIN returns r ON r.id = ri.return_id
+        JOIN invoice_items ii ON ii.id = ri.invoice_item_id
+        JOIN invoices i ON i.id = ii.invoice_id
         LEFT JOIN customers c ON c.id = r.customer_id
         WHERE ri.product_id = ?
-      `).all(productId).map(r => ({ ...r, unit_cost: null, landed_cost: cost, profit: r.total - r.qty * cost }));
+      `).all(productId).map(r => {
+        const share = billShare(r);
+        const frac = r.qty ? r.ret_qty / r.qty : 0;                  // part of the original line that came back
+        const exGst = share.exGst * frac, gst = share.gst * frac;
+        const u = unitPricing(r);
+        const total = -(exGst + gst);
+        const finalUnit = r.ret_qty ? exGst / r.ret_qty : 0;
+        return { type: r.type, date: r.date, ref: r.ref, party: r.party, qty: -r.ret_qty, unit_cost: null, landed_cost: cost,
+                 price: u.exUnit, discount_unit: u.exUnit - finalUnit, final_price: finalUnit, gst_unit: r.ret_qty ? gst / r.ret_qty : 0,
+                 gst: -gst, ex_gst: -exGst, total,
+                 // the cost comes back only if the item went back into stock
+                 cost_total: r.restocked ? -r.ret_qty * cost : 0,
+                 profit: -exGst + (r.restocked ? r.ret_qty * cost : 0) };
+      });
 
       const rows = [
-        ...purchases.map(r => ({ ...r, total: r.qty * r.landed_cost, profit: null })),
-        ...supplierReturns.map(r => ({ ...r, total: r.qty * r.landed_cost, profit: null })),
+        ...purchases.map(r => ({ ...r, subtotal: r.qty * r.unit_cost, total: r.qty * r.landed_cost, profit: null })),
+        ...supplierReturns.map(r => ({ ...r, subtotal: r.qty * r.unit_cost, total: r.qty * r.landed_cost, profit: null })),
         ...sales,
         ...saleReturns
       ].sort((a, b) => String(b.date).localeCompare(String(a.date)));
@@ -257,7 +306,8 @@ module.exports = (ipcMain, db) => {
         bought_qty: sum(purchases, r => r.qty) + sum(supplierReturns, r => r.qty),
         bought_total: sum(purchases, r => r.qty * r.landed_cost) + sum(supplierReturns, r => r.qty * r.landed_cost),
         sold_qty: sum(sales, r => r.qty) + sum(saleReturns, r => r.qty),
-        sold_total: sum(sales, r => r.total) + sum(saleReturns, r => r.total),
+        sold_total: sum(sales, r => r.ex_gst) + sum(saleReturns, r => r.ex_gst),   // sales without GST
+        sold_gst: sum(sales, r => r.gst) + sum(saleReturns, r => r.gst),
         profit: sum(sales, r => r.profit) + sum(saleReturns, r => r.profit),
         stock: product.current_stock,
         cost_price: cost,
