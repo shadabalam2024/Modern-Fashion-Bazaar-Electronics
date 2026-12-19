@@ -31,6 +31,9 @@ module.exports = (ipcMain, db) => {
           if (!product) {
             throw new Error(`Product ${item.product_id} not found`);
           }
+          if (!(Number(item.unit_price) >= 0) || !(Number(item.subtotal) >= 0)) {
+            throw new Error('An item has an invalid price');
+          }
           if (!product.is_custom && product.current_stock < item.quantity) {
             throw new Error(`Insufficient stock for product ${item.product_id} (have ${product.current_stock}, need ${item.quantity})`);
           }
@@ -93,6 +96,130 @@ module.exports = (ipcMain, db) => {
     }
   });
 
+  // Edit a saved bill (Admin only): swap items, change quantities or the discount. The bill keeps its number, date,
+  // customer, payment mode and GST rules; stock, the customer's due and every total are put right in one step, and
+  // what the bill looked like before and after is kept in invoice_edits. A bill with returns against it can't be edited.
+  ipcMain.handle('update-invoice', (event, { invoiceId, items, discount, reason, userId }) => {
+    const denied = checkPermission(event, 'admin');
+    if (denied) return denied;
+    try {
+      if (!items || items.length === 0) {
+        return { success: false, message: 'A bill needs at least one item' };
+      }
+      if (!reason || !String(reason).trim()) {
+        return { success: false, message: 'Enter a reason for the change' };
+      }
+      const round2 = (n) => Math.round(n * 100) / 100;
+
+      const runEdit = db.transaction(() => {
+        const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+        if (!invoice) throw new Error('Bill not found');
+
+        const returned = db.prepare('SELECT COUNT(*) AS n FROM returns WHERE invoice_id = ?').get(invoiceId).n;
+        if (returned > 0 || (invoice.refunded_amount || 0) > 0) {
+          throw new Error('This bill already has a return against it, so it can no longer be edited');
+        }
+
+        const snapshot = () => {
+          const inv = db.prepare('SELECT total_amount, discount_amount, gst_amount, amount_paid FROM invoices WHERE id = ?').get(invoiceId);
+          const lines = db.prepare(`
+            SELECT ii.product_id, p.name AS product_name, ii.quantity, ii.unit_price, ii.discount, ii.subtotal
+            FROM invoice_items ii JOIN products p ON p.id = ii.product_id WHERE ii.invoice_id = ?
+          `).all(invoiceId);
+          return JSON.stringify({ ...inv, items: lines });
+        };
+        const before = snapshot();
+
+        // 1. take the old items back into stock (one-off custom items never touch stock)
+        const productInfo = db.prepare('SELECT current_stock, is_custom, name FROM products WHERE id = ?');
+        const oldLines = db.prepare('SELECT product_id, quantity FROM invoice_items WHERE invoice_id = ?').all(invoiceId);
+        const addStock = db.prepare('UPDATE products SET current_stock = current_stock + ? WHERE id = ?');
+        for (const line of oldLines) {
+          const p = productInfo.get(line.product_id);
+          if (p && !p.is_custom) addStock.run(line.quantity, line.product_id);
+        }
+
+        // 2. check the new items against that stock, then take them out
+        const reduceStock = db.prepare('UPDATE products SET current_stock = current_stock - ? WHERE id = ?');
+        const clean = [];
+        for (const item of items) {
+          const qty = Number(item.quantity);
+          const unitPrice = Number(item.unit_price);
+          if (!Number.isInteger(qty) || qty <= 0) throw new Error('Quantities must be whole numbers above 0');
+          if (!(unitPrice >= 0)) throw new Error('A price is invalid');
+          const p = productInfo.get(item.product_id);
+          if (!p) throw new Error(`Product ${item.product_id} not found`);
+          if (!p.is_custom && p.current_stock < qty) {
+            throw new Error(`Not enough stock for ${p.name} (have ${p.current_stock}, need ${qty})`);
+          }
+          const lineTotal = qty * unitPrice;
+          const itemDiscount = Math.min(Math.max(0, Number(item.itemDiscount) || 0), lineTotal);
+          clean.push({ product_id: item.product_id, quantity: qty, unit_price: unitPrice, itemDiscount,
+                       subtotal: lineTotal - itemDiscount, isCustom: !!p.is_custom });
+        }
+        for (const item of clean) {
+          if (!item.isCustom) reduceStock.run(item.quantity, item.product_id);
+        }
+
+        // 3. totals, worked out with the GST rules this bill was made with (not today's settings)
+        const billDiscount = Math.max(0, Number(discount) || 0);
+        let totalAmount = clean.reduce((t, i) => t + i.subtotal, 0) - billDiscount;
+        if (totalAmount < 0) throw new Error('The discount is more than the bill total');
+        let gstRate = invoice.gst_rate;
+        if (gstRate == null) {
+          // a bill made before the rate was stored: use the shop's rate only if that bill carried GST
+          gstRate = invoice.gst_amount > 0 ? (db.prepare('SELECT gst_rate FROM shop_settings WHERE id = 1').get()?.gst_rate || 0) : 0;
+        }
+        const gstInclusive = !!invoice.gst_inclusive;
+        let gstAmount;
+        if (gstInclusive) {
+          gstAmount = round2(totalAmount - totalAmount / (1 + gstRate / 100));
+        } else {
+          gstAmount = round2(totalAmount * (gstRate / 100));
+          totalAmount += gstAmount;
+        }
+        totalAmount = round2(totalAmount);
+
+        // 4. money: a credit bill moves the customer's due by the difference; cash/card bills are simply paid in full
+        let amountPaid;
+        if (invoice.payment_mode === 'credit') {
+          amountPaid = invoice.amount_paid || 0;
+          if (totalAmount < amountPaid - 0.005) {
+            throw new Error(`The customer has already paid ₹${amountPaid.toFixed(2)} on this credit bill, which is more than the new total of ₹${totalAmount.toFixed(2)}`);
+          }
+          if (invoice.customer_id) {
+            db.prepare('UPDATE customers SET credit_balance = credit_balance + ? WHERE id = ?')
+              .run(totalAmount - invoice.total_amount, invoice.customer_id);
+          }
+        } else {
+          amountPaid = totalAmount;
+        }
+
+        // 5. write the bill
+        db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(invoiceId);
+        const itemInsert = db.prepare(`
+          INSERT INTO invoice_items (invoice_id, product_id, quantity, unit_price, discount, subtotal)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `);
+        for (const item of clean) {
+          itemInsert.run(invoiceId, item.product_id, item.quantity, item.unit_price, item.itemDiscount, item.subtotal);
+        }
+        db.prepare('UPDATE invoices SET total_amount = ?, discount_amount = ?, gst_amount = ?, gst_rate = ?, amount_paid = ? WHERE id = ?')
+          .run(totalAmount, billDiscount, gstAmount, gstRate, amountPaid, invoiceId);
+
+        db.prepare('INSERT INTO invoice_edits (invoice_id, bill_number, edited_by, reason, before_json, after_json) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(invoiceId, invoice.bill_number, userId || null, String(reason).trim(), before, snapshot());
+
+        return { totalAmount, gstAmount };
+      });
+
+      const result = runEdit();
+      return { success: true, invoiceId, ...result };
+    } catch (error) {
+      return { success: false, message: error.message };
+    }
+  });
+
   // Get invoice details. Login-or-trusted: used by Billing (logged-in) and the
   // standalone invoice-print window, which has no login session of its own.
   ipcMain.handle('get-invoice', (event, invoiceId) => {
@@ -108,7 +235,8 @@ module.exports = (ipcMain, db) => {
         WHERE i.id = ?
       `).get(invoiceId);
       const items = db.prepare(`
-        SELECT ii.*, p.name as product_name, p.barcode, p.hsn_code
+        SELECT ii.*, p.name as product_name, p.barcode, p.hsn_code, p.current_stock, p.is_custom,
+          COALESCE((SELECT SUM(quantity) FROM return_items WHERE invoice_item_id = ii.id), 0) AS returned_qty
         FROM invoice_items ii
         JOIN products p ON ii.product_id = p.id
         WHERE ii.invoice_id = ?
@@ -126,7 +254,9 @@ module.exports = (ipcMain, db) => {
     if (denied) return denied;
     try {
       let query = `
-        SELECT i.*, c.name as customer_name, u.username
+        SELECT i.*, c.name as customer_name, u.username,
+          (SELECT COALESCE(SUM(quantity), 0) FROM invoice_items WHERE invoice_id = i.id) AS items_qty,
+          (SELECT COALESCE(SUM(ri.quantity), 0) FROM return_items ri JOIN invoice_items ii ON ii.id = ri.invoice_item_id WHERE ii.invoice_id = i.id) AS returned_qty
         FROM invoices i
         LEFT JOIN customers c ON i.customer_id = c.id
         LEFT JOIN users u ON i.created_by = u.id

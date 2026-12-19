@@ -143,6 +143,7 @@ const CLEAR_SQL = `
   DELETE FROM customer_payments;
   DELETE FROM daily_closings;
   DELETE FROM cost_price_history;
+  DELETE FROM invoice_edits;
   DELETE FROM invoice_items;
   DELETE FROM invoices;
   DELETE FROM purchase_items;

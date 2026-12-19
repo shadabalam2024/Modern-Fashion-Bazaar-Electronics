@@ -128,6 +128,18 @@ class ShopDatabase {
         FOREIGN KEY (product_id) REFERENCES products(id)
       );
 
+      -- Bill edits (an audit trail: what a bill looked like before and after an Admin changed it)
+      CREATE TABLE IF NOT EXISTS invoice_edits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        invoice_id INTEGER NOT NULL,
+        bill_number TEXT,
+        edited_by INTEGER,
+        edited_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        reason TEXT,
+        before_json TEXT,
+        after_json TEXT
+      );
+
       -- Returns table (a return event against one invoice; may cover several line items)
       CREATE TABLE IF NOT EXISTS returns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

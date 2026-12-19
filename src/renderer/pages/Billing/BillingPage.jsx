@@ -43,6 +43,11 @@ export default function BillingPage() {
   const [showCustomItemForm, setShowCustomItemForm] = useState(false)
   const [customItemName, setCustomItemName] = useState('')
   const [customItemPrice, setCustomItemPrice] = useState('')
+  // Edit-bill mode: an Admin loads a saved bill back into the cart, changes it and saves it in place
+  const [editing, setEditing] = useState(null) // { id, bill_number } while a saved bill is being edited
+  const [editReason, setEditReason] = useState('')
+  const editOrigQtyRef = useRef({}) // product_id -> quantity the bill had, which is free to use again while editing
+  const isAdmin = user?.role === 'Admin'
 
   const printInvoice = (invoiceId) => {
     window.ipcRenderer.invoke('print-invoice', invoiceId)
@@ -101,8 +106,8 @@ export default function BillingPage() {
     setCart(prev => {
       const existing = prev.find(item => item.product_id === product.id)
       if (existing) {
-        if (existing.quantity + 1 > product.current_stock) {
-          setError(`Only ${product.current_stock} in stock for ${product.name}`)
+        if (existing.quantity + 1 > existing.current_stock) {
+          setError(`Only ${existing.current_stock} in stock for ${product.name}`)
           return prev
         }
         return prev.map(item =>
@@ -111,7 +116,9 @@ export default function BillingPage() {
             : item
         )
       }
-      if (product.current_stock < 1) {
+      // while editing a bill, what that bill already took out of stock is available again
+      const available = product.is_custom ? product.current_stock : product.current_stock + (editOrigQtyRef.current[product.id] || 0)
+      if (available < 1) {
         setError(`${product.name} is out of stock`)
         return prev
       }
@@ -119,7 +126,7 @@ export default function BillingPage() {
         product_id: product.id,
         name: product.name,
         unit_price: product.selling_price,
-        current_stock: product.current_stock,
+        current_stock: available,
         isCustom: !!product.is_custom,
         quantity: 1,
         discountType: 'flat',
@@ -225,6 +232,14 @@ export default function BillingPage() {
     }))
   }
 
+  // The rate typed here is the one the bill uses; the product's saved selling price is only the starting value
+  const updateUnitPrice = (productId, value) => {
+    const price = value === '' ? '' : Math.max(0, parseFloat(value) || 0)
+    setCart(prev => prev.map(item =>
+      item.product_id === productId ? recalcItem({ ...item, unit_price: price === '' ? 0 : price, priceInput: value }) : item
+    ))
+  }
+
   const updateItemDiscount = (productId, discountValue) => {
     setCart(prev => prev.map(item =>
       item.product_id === productId ? recalcItem({ ...item, discountValue }) : item
@@ -309,6 +324,89 @@ export default function BillingPage() {
       ? taxableAmount - taxableAmount / (1 + gstRate / 100)
       : taxableAmount * (gstRate / 100)
   const grandTotal = pricesIncludeGst ? taxableAmount : taxableAmount + gstAmount
+
+  // Load a saved bill into the cart so its items, quantities and discount can be changed. The customer, payment
+  // mode and GST rules stay as they were on that bill.
+  const startEdit = (inv) => {
+    setError('')
+    setMessage('')
+    editOrigQtyRef.current = {}
+    const lines = inv.items.map(ii => {
+      if (!ii.is_custom) editOrigQtyRef.current[ii.product_id] = (editOrigQtyRef.current[ii.product_id] || 0) + ii.quantity
+      return {
+        product_id: ii.product_id,
+        name: ii.product_name,
+        unit_price: ii.unit_price,
+        current_stock: ii.is_custom ? 999999 : ii.current_stock + ii.quantity,
+        isCustom: !!ii.is_custom,
+        quantity: ii.quantity,
+        discountType: 'flat',
+        discountValue: ii.discount || 0,
+        itemDiscount: ii.discount || 0,
+        subtotal: ii.subtotal
+      }
+    })
+    setCart(lines)
+    setDiscountType('flat')
+    setDiscount(inv.discount_amount || 0)
+    setPaymentMode(inv.payment_mode || 'cash')
+    setGstRate(Number(inv.gst_rate ?? (inv.gst_amount > 0 ? gstRate : 0)) || 0)
+    setPricesIncludeGst(!!inv.gst_inclusive)
+    setInvoiceType(typeOf(inv))
+    setSelectedCustomer(inv.customer_id
+      ? { id: inv.customer_id, name: inv.customer_name, phone: inv.customer_phone, address: inv.customer_address, gstin: inv.customer_gstin }
+      : null)
+    setEditing({ id: inv.id, bill_number: inv.bill_number })
+    setEditReason('')
+    setViewingInvoice(null)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    searchInputRef.current?.focus()
+  }
+
+  const exitEdit = () => {
+    setEditing(null)
+    setEditReason('')
+    editOrigQtyRef.current = {}
+    setCart([])
+    setDiscount(0)
+    setDiscountType('flat')
+    clearCustomer()
+    setPaymentMode('cash')
+    setInvoiceType('tax')
+    loadShopSettings()
+  }
+
+  const handleSaveEdit = async () => {
+    setError('')
+    setMessage('')
+    if (cart.length === 0) {
+      setError('A bill needs at least one item')
+      return
+    }
+    if (!editReason.trim()) {
+      setError('Enter a reason for the change (it is kept with the bill)')
+      return
+    }
+    if (!window.confirm(`Save the changes to ${editing.bill_number}? Stock, the bill total${paymentMode === 'credit' ? ' and the customer\'s due' : ''} will be updated, and the old version is kept in the edit record.`)) return
+
+    const result = await window.ipcRenderer.invoke('update-invoice', {
+      invoiceId: editing.id,
+      items: cart,
+      discount: discountAmount,
+      reason: editReason.trim(),
+      userId: user?.id
+    })
+    if (result.success) {
+      const billNo = editing.bill_number
+      const savedId = editing.id
+      exitEdit()
+      setMessage(`Bill ${billNo} updated`)
+      setLastInvoiceId(savedId)
+      loadInvoiceHistory()
+    } else {
+      setError(result.message || 'Failed to update the bill')
+    }
+  }
 
   const handleCompleteSale = async () => {
     setError('')
@@ -409,9 +507,18 @@ export default function BillingPage() {
         <Navbar />
         <div className="p-8">
           <div className="flex justify-between items-center mb-6">
-            <h1 className="text-3xl font-bold">Billing (POS)</h1>
-            <span className="text-gray-600 font-mono">{billNumber}</span>
+            <h1 className="text-3xl font-bold">{editing ? 'Edit Bill' : 'Billing (POS)'}</h1>
+            <span className="text-gray-600 font-mono">{editing ? editing.bill_number : billNumber}</span>
           </div>
+          {editing && (
+            <div className="mb-4 border border-amber-300 bg-amber-50 text-amber-900 rounded p-3 text-sm flex justify-between items-center gap-4">
+              <span>
+                You are editing <b className="font-mono">{editing.bill_number}</b>. Change the items, quantities or discount, then save.
+                The customer, payment mode and GST stay as on the original bill, and stock is put right automatically.
+              </span>
+              <button onClick={exitEdit} className="px-3 py-1.5 border border-amber-400 rounded bg-white hover:bg-amber-100 whitespace-nowrap">Cancel edit</button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 bg-white rounded-lg shadow p-6">
@@ -494,7 +601,18 @@ export default function BillingPage() {
                   {cart.map(item => (
                     <tr key={item.product_id} className="border-b">
                       <td className="py-2">{item.name}</td>
-                      <td className="py-2 text-right">₹{inr(item.unit_price)}</td>
+                      <td className="py-2 text-right">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={item.priceInput ?? item.unit_price}
+                          onChange={(e) => updateUnitPrice(item.product_id, e.target.value)}
+                          onBlur={() => setCart(prev => prev.map(i => i.product_id === item.product_id ? { ...i, priceInput: undefined } : i))}
+                          className="w-24 text-right border rounded px-1"
+                          title="The rate for this bill. Change it if you are selling at a different price."
+                        />
+                      </td>
                       <td className="py-2 text-center">
                         <input
                           type="number"
@@ -550,6 +668,7 @@ export default function BillingPage() {
             </div>
 
             <div className="bg-white rounded-lg shadow p-6 h-fit">
+              <div className={editing ? 'pointer-events-none opacity-60 select-none' : ''}>
               <div className="flex rounded border overflow-hidden mb-4 text-sm font-medium">
                 <button type="button" onClick={() => setInvoiceType('tax')}
                   className={`flex-1 py-2 ${invoiceType === 'tax' ? 'bg-blue-600 text-white' : 'bg-white text-gray-600'}`}>
@@ -652,6 +771,7 @@ export default function BillingPage() {
                   )}
                 </div>
               )}
+              </div>
 
               <label className="block text-sm text-gray-600 mb-1">Discount</label>
               <div className="flex gap-2 mb-4">
@@ -688,7 +808,8 @@ export default function BillingPage() {
               <select
                 value={paymentMode}
                 onChange={(e) => setPaymentMode(e.target.value)}
-                className="w-full px-4 py-2 border rounded mb-4"
+                disabled={!!editing}
+                className="w-full px-4 py-2 border rounded mb-4 disabled:bg-gray-100 disabled:text-gray-500"
               >
                 <option value="cash">Cash</option>
                 <option value="card">Card</option>
@@ -730,12 +851,31 @@ export default function BillingPage() {
                 </div>
               )}
 
-              <button
-                onClick={handleCompleteSale}
-                className="w-full bg-green-600 text-white py-3 rounded hover:bg-green-700 font-bold"
-              >
-                Complete Sale
-              </button>
+              {editing ? (
+                <>
+                  <label className="block text-sm text-gray-600 mb-1">Reason for the change</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. wrong item billed, gave a different model"
+                    value={editReason}
+                    onChange={(e) => setEditReason(e.target.value)}
+                    className="w-full px-4 py-2 border rounded mb-4"
+                  />
+                  <button
+                    onClick={handleSaveEdit}
+                    className="w-full bg-amber-600 text-white py-3 rounded hover:bg-amber-700 font-bold"
+                  >
+                    Save Changes to {editing.bill_number}
+                  </button>
+                </>
+              ) : (
+                <button
+                  onClick={handleCompleteSale}
+                  className="w-full bg-green-600 text-white py-3 rounded hover:bg-green-700 font-bold"
+                >
+                  Complete Sale
+                </button>
+              )}
             </div>
           </div>
 
@@ -778,7 +918,14 @@ export default function BillingPage() {
               <tbody>
                 {filteredHistory.map(inv => (
                   <tr key={inv.id} className="border-b hover:bg-gray-50">
-                    <td className="px-6 py-4 font-mono text-sm">{inv.bill_number}</td>
+                    <td className="px-6 py-4 font-mono text-sm whitespace-nowrap">
+                      {inv.bill_number}
+                      {inv.returned_qty > 0 && (
+                        inv.returned_qty >= inv.items_qty
+                          ? <span className="ml-2 px-2 py-0.5 rounded text-xs font-sans bg-red-100 text-red-700">Returned</span>
+                          : <span className="ml-2 px-2 py-0.5 rounded text-xs font-sans bg-orange-100 text-orange-700">Part returned</span>
+                      )}
+                    </td>
                     <td className="px-6 py-4">{inv.customer_name || 'Walk-in'}</td>
                     <td className="px-6 py-4 text-center text-sm">{typeOf(inv) === 'tax' ? 'Tax Invoice' : 'Invoice'}</td>
                     <td className="px-6 py-4">{new Date(inv.invoice_date).toLocaleString()}</td>
@@ -810,6 +957,9 @@ export default function BillingPage() {
               </div>
               <div className="flex items-center gap-3">
                 <button onClick={() => printInvoice(viewingInvoice.id)} className="text-blue-600 hover:underline text-sm">Print</button>
+                {isAdmin && (viewingInvoice.refunded_amount || 0) <= 0 && (
+                  <button onClick={() => startEdit(viewingInvoice)} className="text-amber-700 hover:underline text-sm">Edit Bill</button>
+                )}
                 <Link to={`/returns?bill=${viewingInvoice.bill_number}`} className="text-red-600 hover:underline text-sm">Return Items</Link>
                 <button onClick={() => setViewingInvoice(null)} className="text-gray-400 hover:text-gray-700">✕</button>
               </div>
@@ -826,7 +976,14 @@ export default function BillingPage() {
               <tbody>
                 {viewingInvoice.items.map(item => (
                   <tr key={item.id} className="border-b">
-                    <td className="py-2">{item.product_name}</td>
+                    <td className="py-2">
+                      {item.product_name}
+                      {item.returned_qty > 0 && (
+                        <span className="ml-2 px-2 py-0.5 rounded text-xs bg-red-100 text-red-700">
+                          {item.returned_qty >= item.quantity ? 'Returned' : `${item.returned_qty} returned`}
+                        </span>
+                      )}
+                    </td>
                     <td className="py-2 text-center">{item.quantity}</td>
                     <td className="py-2 text-right">₹{inr(item.unit_price)}</td>
                     <td className="py-2 text-right">₹{inr(item.subtotal, 2)}</td>
