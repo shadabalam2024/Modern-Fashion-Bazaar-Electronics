@@ -9,8 +9,9 @@ function buildInventoryHtml({ shopName, filterLabel, products }) {
     units: t.units + p.current_stock,
     cost: t.cost + p.current_stock * (p.last_unit_cost ?? p.cost_price),
     landed: t.landed + p.current_stock * (p.landed_cost ?? p.cost_price),
+    withGst: t.withGst + p.current_stock * (p.cost_with_gst ?? p.landed_cost ?? p.cost_price),
     sale: t.sale + p.current_stock * p.selling_price
-  }), { units: 0, cost: 0, landed: 0, sale: 0 });
+  }), { units: 0, cost: 0, landed: 0, withGst: 0, sale: 0 });
 
   const rows = products.map((p, i) => `
     <tr>
@@ -22,6 +23,7 @@ function buildInventoryHtml({ shopName, filterLabel, products }) {
       <td class="r">${p.current_stock}</td>
       <td class="r">${money(p.last_unit_cost ?? p.cost_price)}</td>
       <td class="r">${p.landed_cost != null ? money(p.landed_cost) : '-'}</td>
+      <td class="r">${p.cost_with_gst != null ? money(p.cost_with_gst) : '-'}</td>
       <td class="r">${money(p.selling_price)}</td>
     </tr>`).join('');
 
@@ -43,13 +45,13 @@ function buildInventoryHtml({ shopName, filterLabel, products }) {
     <table>
       <thead><tr>
         <th>#</th><th>Product</th><th>Brand</th><th>SKU</th><th>Category</th>
-        <th class="r">Stock</th><th class="r">Cost</th><th class="r">Landed</th><th class="r">Price</th>
+        <th class="r">Stock</th><th class="r">Cost</th><th class="r">Landed</th><th class="r">Landing Cost + GST</th><th class="r">Price</th>
       </tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <div class="totals">
       <p>Products: ${products.length} · Total units: ${totals.units}</p>
-      <p>Stock value at cost: ${money(totals.cost)} · At landed cost: ${money(totals.landed)} · At selling price: ${money(totals.sale)}</p>
+      <p>Stock value at cost: ${money(totals.cost)} · At landed cost: ${money(totals.landed)} · At landing cost + GST: ${money(totals.withGst)} · At selling price: ${money(totals.sale)}</p>
     </div>
   </body></html>`;
 }

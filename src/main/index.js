@@ -242,7 +242,14 @@ app.on('ready', async () => {
           (SELECT pi.landed_unit_cost FROM purchase_items pi
              JOIN purchases pu ON pu.id = pi.purchase_id
             WHERE pi.product_id = p.id AND pu.status = 'received' AND pi.landed_unit_cost IS NOT NULL
-            ORDER BY pu.id DESC, pi.id DESC LIMIT 1) AS landed_cost
+            ORDER BY pu.id DESC, pi.id DESC LIMIT 1) AS landed_cost,
+          -- the same cost with the GST that was paid on it (its share of the purchase's GST, per unit)
+          (SELECT COALESCE(pi.landed_unit_cost, pi.unit_cost)
+                  + COALESCE(pu.gst_amount, 0) * pi.unit_cost / NULLIF((SELECT SUM(x.quantity * x.unit_cost) FROM purchase_items x WHERE x.purchase_id = pu.id), 0)
+             FROM purchase_items pi
+             JOIN purchases pu ON pu.id = pi.purchase_id
+            WHERE pi.product_id = p.id AND pu.status = 'received' AND pi.landed_unit_cost IS NOT NULL
+            ORDER BY pu.id DESC, pi.id DESC LIMIT 1) AS cost_with_gst
         FROM products p LEFT JOIN categories c ON p.category_id = c.id
         WHERE p.id IN (${ids.map(() => '?').join(',')})
       `).all(...ids).map(p => [p.id, p]));

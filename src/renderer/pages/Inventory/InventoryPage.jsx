@@ -269,8 +269,9 @@ export default function InventoryPage() {
     units: t.units + p.current_stock,
     cost: t.cost + p.current_stock * unitCostOf(p),
     landed: t.landed + p.current_stock * (p.landed_cost ?? p.cost_price),
+    withGst: t.withGst + p.current_stock * (p.cost_with_gst ?? p.landed_cost ?? p.cost_price),
     price: t.price + p.current_stock * p.selling_price
-  }), { units: 0, cost: 0, landed: 0, price: 0 })
+  }), { units: 0, cost: 0, landed: 0, withGst: 0, price: 0 })
 
   const duplicateBarcode = form.barcode.trim()
     ? products.find(p => p.barcode === form.barcode.trim() && p.id !== editingId)
@@ -365,7 +366,7 @@ export default function InventoryPage() {
           </div>
 
           <div className="bg-white rounded-lg shadow overflow-auto max-h-[calc(100vh-12rem)]">
-            <table className="w-full min-w-[900px] text-sm">
+            <table className="w-full min-w-[1000px] text-sm">
               <thead className="sticky top-0 z-[1] bg-gray-100 border-b">
                 <tr>
                   <th className="px-3 py-3 text-left">Product</th>
@@ -374,7 +375,8 @@ export default function InventoryPage() {
                   <th className="px-3 py-3 text-left">Category</th>
                   <th className="px-3 py-3 text-right">Stock</th>
                   <th className="px-3 py-3 text-right" title="Supplier price per unit from the latest received purchase (Unit Cost in Purchase)">Cost</th>
-                  <th className="px-3 py-3 text-right" title="Landed cost (cost + GST + transport, less discount) of the latest received purchase">Landed</th>
+                  <th className="px-3 py-3 text-right" title="Landed cost without GST (GST is claimed back): cost + transport, less the item's share of any supplier discount, from the latest received purchase">Landed</th>
+                  <th className="px-3 py-3 text-right" title="Landed cost plus the GST paid on it, from the latest received purchase. Use it to price a non-tax invoice, where GST can't be claimed or charged">Landing Cost + GST</th>
                   <th className="px-3 py-3 text-right">Price</th>
                   <th className="px-3 py-3 text-right">Actions</th>
                 </tr>
@@ -397,6 +399,9 @@ export default function InventoryPage() {
                     <td className="px-3 py-3 text-right text-gray-600">
                       {p.landed_cost != null ? `₹${inr(Number(p.landed_cost), 2)}` : '—'}
                     </td>
+                    <td className="px-3 py-3 text-right text-gray-600">
+                      {p.cost_with_gst != null ? `₹${inr(Number(p.cost_with_gst), 2)}` : '—'}
+                    </td>
                     <td className="px-3 py-3 text-right">₹{inr(p.selling_price)}</td>
                     <td className="px-3 py-3 text-right space-x-2 whitespace-nowrap">
                       <button onClick={() => openItemHistory(p)} className="text-blue-600 hover:underline">History</button>
@@ -408,7 +413,7 @@ export default function InventoryPage() {
                   </tr>
                 ))}
                 {filteredProducts.length === 0 && (
-                  <tr><td colSpan="9" className="py-8 text-center text-gray-400">
+                  <tr><td colSpan="10" className="py-8 text-center text-gray-400">
                     {search.trim() || brandFilter || categoryFilter || itemFilter ? 'No products match your search' : 'No products yet'}
                   </td></tr>
                 )}
@@ -422,6 +427,7 @@ export default function InventoryPage() {
                     <td className="px-3 py-3 text-right">{inr(totals.units)}</td>
                     <td className="px-3 py-3 text-right">₹{inr(totals.cost, 2)}</td>
                     <td className="px-3 py-3 text-right">₹{inr(totals.landed, 2)}</td>
+                    <td className="px-3 py-3 text-right">₹{inr(totals.withGst, 2)}</td>
                     <td className="px-3 py-3 text-right">₹{inr(totals.price, 2)}</td>
                     <td></td>
                   </tr>
@@ -719,7 +725,7 @@ export default function InventoryPage() {
                             <th className="py-2 px-2">Supplier / Customer</th>
                             <th className="py-2 px-2">Ref</th>
                             <th className="py-2 px-2 text-right" title="Supplier price per unit">Cost</th>
-                            <th className="py-2 px-2 text-right" title="Purchases: cost + GST + transport per unit. Sales: the item's current cost, which profit is worked out from">Landed</th>
+                            <th className="py-2 px-2 text-right" title="Purchases: cost + transport per unit, less any supplier discount share (no GST, it is claimed back). Sales: the item's current average cost, which profit is worked out from">Landed</th>
                             <th className="py-2 px-2 text-right" title="The rate on the printed bill: one piece after the discount, without GST. Hover a rate to see the price and discount it came from">Rate</th>
                             <th className="py-2 px-2 text-right" title="GST on one piece, worked out on the rate">Tax</th>
                             <th className="py-2 px-2 text-right" title="Rate + Tax: what the customer pays for one piece">Price (1 pc)</th>
