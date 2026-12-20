@@ -1,5 +1,7 @@
 const { checkPermission } = require('../session');
 
+const { saleUnitCostSql } = require('../saleCost');
+
 module.exports = (ipcMain, db) => {
   // Get sales report
   ipcMain.handle('get-sales-report', (event, { startDate, endDate }) => {
@@ -34,9 +36,9 @@ module.exports = (ipcMain, db) => {
           p.name,
           SUM(ii.quantity) as quantity_sold,
           SUM(ii.subtotal) as revenue,
-          SUM(ii.quantity * p.cost_price) as cost,
-          SUM(ii.subtotal) - SUM(ii.quantity * p.cost_price) as profit,
-          ROUND((SUM(ii.subtotal) - SUM(ii.quantity * p.cost_price)) / SUM(ii.subtotal) * 100, 2) as margin
+          SUM(ii.quantity * ${saleUnitCostSql('p', 'i')}) as cost,
+          SUM(ii.subtotal) - SUM(ii.quantity * ${saleUnitCostSql('p', 'i')}) as profit,
+          ROUND((SUM(ii.subtotal) - SUM(ii.quantity * ${saleUnitCostSql('p', 'i')})) / SUM(ii.subtotal) * 100, 2) as margin
         FROM invoice_items ii
         JOIN products p ON ii.product_id = p.id
         JOIN invoices i ON ii.invoice_id = i.id
@@ -73,7 +75,7 @@ module.exports = (ipcMain, db) => {
       // Calculate profit
       const profit = db.prepare(`
         SELECT 
-          SUM(ii.subtotal) - SUM(ii.quantity * p.cost_price) as total_profit
+          SUM(ii.subtotal) - SUM(ii.quantity * ${saleUnitCostSql('p', 'i')}) as total_profit
         FROM invoice_items ii
         JOIN products p ON ii.product_id = p.id
         JOIN invoices i ON ii.invoice_id = i.id
@@ -196,7 +198,7 @@ module.exports = (ipcMain, db) => {
           DATE(i.invoice_date) as date,
           SUM(ii.quantity) as quantity_sold,
           SUM(ii.subtotal) as revenue,
-          SUM(ii.subtotal) - SUM(ii.quantity * p.cost_price) as profit
+          SUM(ii.subtotal) - SUM(ii.quantity * ${saleUnitCostSql('p', 'i')}) as profit
         FROM invoice_items ii
         JOIN products p ON ii.product_id = p.id
         JOIN invoices i ON ii.invoice_id = i.id
@@ -209,7 +211,7 @@ module.exports = (ipcMain, db) => {
         SELECT
           SUM(ii.quantity) as quantity_sold,
           SUM(ii.subtotal) as revenue,
-          SUM(ii.subtotal) - SUM(ii.quantity * p.cost_price) as profit
+          SUM(ii.subtotal) - SUM(ii.quantity * ${saleUnitCostSql('p', 'i')}) as profit
         FROM invoice_items ii
         JOIN products p ON ii.product_id = p.id
         JOIN invoices i ON ii.invoice_id = i.id

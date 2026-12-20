@@ -1,5 +1,6 @@
 const { dialog } = require('electron');
 const { checkPermission } = require('../session');
+const { saleUnitCostSql } = require('../saleCost');
 const { openPdfPreview } = require('../printPreview');
 const { buildLedgerHtml } = require('../ledgerPrint');
 const { buildLedgerWorkbook } = require('../excelExport');
@@ -109,16 +110,17 @@ function computeLedger(db, from, to) {
       WHERE DATE(r.return_date) BETWEEN ? AND ?
     `).get(from, to).total;
     const soldCost = db.prepare(`
-      SELECT COALESCE(SUM(ii.quantity * p.cost_price), 0) AS cost
+      SELECT COALESCE(SUM(ii.quantity * ${saleUnitCostSql('p', 'i')}), 0) AS cost
       FROM invoice_items ii
       JOIN invoices i ON ii.invoice_id = i.id
       JOIN products p ON ii.product_id = p.id
       WHERE DATE(i.invoice_date) BETWEEN ? AND ?
     `).get(from, to).cost;
     const restockedCost = db.prepare(`
-      SELECT COALESCE(SUM(ri.quantity * p.cost_price), 0) AS cost
+      SELECT COALESCE(SUM(ri.quantity * ${saleUnitCostSql('p', 'i')}), 0) AS cost
       FROM return_items ri
       JOIN returns r ON ri.return_id = r.id
+      JOIN invoices i ON r.invoice_id = i.id
       JOIN products p ON ri.product_id = p.id
       WHERE ri.restocked = 1 AND DATE(r.return_date) BETWEEN ? AND ?
     `).get(from, to).cost;

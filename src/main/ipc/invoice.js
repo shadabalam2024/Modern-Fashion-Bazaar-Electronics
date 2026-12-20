@@ -1,4 +1,16 @@
-const { checkPermission, requireLoginOrTrusted } = require('../session');
+const { checkPermission, requireLoginOrTrusted, getSession } = require('../session');
+const { saleUnitCostSql } = require('../saleCost');
+
+// What a bill earned: what the customer paid without GST, less money refunded (also without GST),
+// less what the items still with the customer cost us (current average landed cost, plus the purchase GST
+// on a plain invoice since none is claimed there; returned pieces are back on the shelf). Only the Admin sees it.
+const BILL_COST_SQL = `
+  (SELECT COALESCE(SUM((ii.quantity - COALESCE((SELECT SUM(ri.quantity) FROM return_items ri WHERE ri.invoice_item_id = ii.id), 0)) * ${saleUnitCostSql('p', 'i')}), 0)
+     FROM invoice_items ii JOIN products p ON p.id = ii.product_id WHERE ii.invoice_id = i.id)`;
+const BILL_PROFIT_SQL = `
+  ((i.total_amount - COALESCE(i.gst_amount, 0))
+   - COALESCE(i.refunded_amount, 0) * (CASE WHEN i.total_amount > 0 THEN (i.total_amount - COALESCE(i.gst_amount, 0)) / i.total_amount ELSE 1 END)
+   - ${BILL_COST_SQL})`;
 
 module.exports = (ipcMain, db) => {
   // Get next bill number. Login-only: Billing-only in practice, but not sensitive.
@@ -235,14 +247,22 @@ module.exports = (ipcMain, db) => {
         WHERE i.id = ?
       `).get(invoiceId);
       const items = db.prepare(`
-        SELECT ii.*, p.name as product_name, p.barcode, p.hsn_code, p.current_stock, p.is_custom,
+        SELECT ii.*, p.name as product_name, p.barcode, p.hsn_code, p.current_stock, p.is_custom, p.cost_price AS unit_cost,
           COALESCE((SELECT SUM(quantity) FROM return_items WHERE invoice_item_id = ii.id), 0) AS returned_qty
         FROM invoice_items ii
         JOIN products p ON ii.product_id = p.id
         WHERE ii.invoice_id = ?
       `).all(invoiceId);
 
-      return { ...invoice, items };
+      const result = { ...invoice, items };
+      // Cost and profit only go to the Admin's window (the print window and other users never get them)
+      if (getSession(event.sender.id)?.role === 'Admin') {
+        result.bill_cost = db.prepare(`SELECT ${BILL_COST_SQL} AS c FROM invoices i WHERE i.id = ?`).get(invoiceId).c;
+        result.bill_profit = db.prepare(`SELECT ${BILL_PROFIT_SQL} AS p FROM invoices i WHERE i.id = ?`).get(invoiceId).p;
+      } else {
+        for (const it of result.items) delete it.unit_cost;
+      }
+      return result;
     } catch (error) {
       return null;
     }
@@ -253,8 +273,10 @@ module.exports = (ipcMain, db) => {
     const denied = checkPermission(event, 'billing');
     if (denied) return denied;
     try {
+      const isAdmin = getSession(event.sender.id)?.role === 'Admin';
       let query = `
         SELECT i.*, c.name as customer_name, u.username,
+          ${isAdmin ? BILL_PROFIT_SQL + ' AS profit,' : ''}
           (SELECT COALESCE(SUM(quantity), 0) FROM invoice_items WHERE invoice_id = i.id) AS items_qty,
           (SELECT COALESCE(SUM(ri.quantity), 0) FROM return_items ri JOIN invoice_items ii ON ii.id = ri.invoice_item_id WHERE ii.invoice_id = i.id) AS returned_qty
         FROM invoices i

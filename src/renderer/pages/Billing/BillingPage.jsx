@@ -911,6 +911,7 @@ export default function BillingPage() {
                   <th className="px-6 py-3 text-center">Type</th>
                   <th className="px-6 py-3 text-left">Date</th>
                   <th className="px-6 py-3 text-right">Total</th>
+                  {isAdmin && <th className="px-6 py-3 text-right" title="What you earned on this bill: paid without GST, minus refunds, minus the cost of the items sold">Profit</th>}
                   <th className="px-6 py-3 text-center">Payment</th>
                   <th className="px-6 py-3 text-right">Actions</th>
                 </tr>
@@ -930,6 +931,11 @@ export default function BillingPage() {
                     <td className="px-6 py-4 text-center text-sm">{typeOf(inv) === 'tax' ? 'Tax Invoice' : 'Invoice'}</td>
                     <td className="px-6 py-4">{new Date(inv.invoice_date).toLocaleString()}</td>
                     <td className="px-6 py-4 text-right">₹{inr(inv.total_amount, 2)}</td>
+                    {isAdmin && (
+                      <td className={`px-6 py-4 text-right whitespace-nowrap font-medium ${inv.profit < 0 ? 'text-red-600' : 'text-green-700'}`}>
+                        {inv.profit < 0 ? '-' : ''}₹{inr(Math.abs(inv.profit || 0), 2)}
+                      </td>
+                    )}
                     <td className="px-6 py-4 text-center capitalize">{inv.payment_mode}</td>
                     <td className="px-6 py-4 text-right">
                       <button onClick={() => openInvoiceDetail(inv.id)} className="text-blue-600 hover:underline">View</button>
@@ -937,7 +943,7 @@ export default function BillingPage() {
                   </tr>
                 ))}
                 {filteredHistory.length === 0 && (
-                  <tr><td colSpan="7" className="py-8 text-center text-gray-400">
+                  <tr><td colSpan="8" className="py-8 text-center text-gray-400">
                     {historySearch.trim() || historyType !== 'all' ? 'No invoices match your search' : 'No sales yet'}
                   </td></tr>
                 )}
@@ -949,7 +955,7 @@ export default function BillingPage() {
 
       {viewingInvoice && (
         <div className="fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center z-20">
-          <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-2xl max-h-[80vh] overflow-y-auto">
+          <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-3xl max-h-[80vh] overflow-y-auto">
             <div className="flex justify-between items-start mb-4">
               <div>
                 <h2 className="text-xl font-bold font-mono">{viewingInvoice.bill_number}</h2>
@@ -967,17 +973,17 @@ export default function BillingPage() {
             <table className="w-full text-sm mb-4">
               <thead>
                 <tr className="border-b text-left">
-                  <th className="py-2">Product</th>
-                  <th className="py-2 text-right">Price</th>
-                  <th className="py-2 text-center">Qty</th>
-                  <th className="py-2 text-right">Discount</th>
-                  <th className="py-2 text-right">Total</th>
+                  <th className="py-2 pr-3">Product</th>
+                  <th className="py-2 px-3 text-right">Price</th>
+                  <th className="py-2 px-3 text-center">Qty</th>
+                  <th className="py-2 px-3 text-right">Discount</th>
+                  <th className="py-2 pl-3 text-right">Total</th>
                 </tr>
               </thead>
               <tbody>
                 {viewingInvoice.items.map(item => (
                   <tr key={item.id} className="border-b">
-                    <td className="py-2">
+                    <td className="py-2 pr-3">
                       {item.product_name}
                       {item.returned_qty > 0 && (
                         <span className="ml-2 px-2 py-0.5 rounded text-xs bg-red-100 text-red-700">
@@ -985,10 +991,10 @@ export default function BillingPage() {
                         </span>
                       )}
                     </td>
-                    <td className="py-2 text-right whitespace-nowrap">₹{inr(item.unit_price, 2)}</td>
-                    <td className="py-2 text-center">{item.quantity}</td>
-                    <td className="py-2 text-right whitespace-nowrap">{item.discount > 0 ? `-₹${inr(item.discount, 2)}` : '-'}</td>
-                    <td className="py-2 text-right whitespace-nowrap">₹{inr(item.subtotal, 2)}</td>
+                    <td className="py-2 px-3 text-right whitespace-nowrap tabular-nums">₹{inr(item.unit_price, 2)}</td>
+                    <td className="py-2 px-3 text-center tabular-nums">{item.quantity}</td>
+                    <td className="py-2 px-3 text-right whitespace-nowrap tabular-nums text-red-600">{item.discount > 0 ? `-₹${inr(item.discount, 2)}` : '-'}</td>
+                    <td className="py-2 pl-3 text-right whitespace-nowrap tabular-nums font-medium">₹{inr(item.subtotal, 2)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1008,6 +1014,22 @@ export default function BillingPage() {
                 <span>Total</span>
                 <span>₹{inr(viewingInvoice.total_amount, 2)}</span>
               </div>
+              {isAdmin && viewingInvoice.bill_profit != null && (
+                <div className="mt-2 rounded bg-gray-50 border p-3 space-y-1 text-sm">
+                  <div className="flex justify-between text-gray-600">
+                    <span>Sold without GST{viewingInvoice.refunded_amount > 0 ? ' (after refunds)' : ''}</span>
+                    <span>₹{inr(viewingInvoice.bill_profit + viewingInvoice.bill_cost, 2)}</span>
+                  </div>
+                  <div className="flex justify-between text-gray-600">
+                    <span>{typeOf(viewingInvoice) === 'plain' ? 'Cost of items (landed + purchase GST, none claimed)' : 'Cost of items (landed, GST claimed back)'}</span>
+                    <span>-₹{inr(viewingInvoice.bill_cost, 2)}</span>
+                  </div>
+                  <div className={`flex justify-between font-bold ${viewingInvoice.bill_profit < 0 ? 'text-red-600' : 'text-green-700'}`}>
+                    <span>Profit on this bill</span>
+                    <span>{viewingInvoice.bill_profit < 0 ? '-' : ''}₹{inr(Math.abs(viewingInvoice.bill_profit), 2)}</span>
+                  </div>
+                </div>
+              )}
               <div className="flex justify-between text-sm text-gray-600 capitalize">
                 <span>Payment Mode</span>
                 <span>{viewingInvoice.payment_mode}</span>

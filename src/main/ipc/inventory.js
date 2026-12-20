@@ -7,6 +7,8 @@ const { up } = require('../caps');
 const CAPS_PRODUCT_COLUMNS = ['brand', 'item_name', 'color', 'season', 'size', 'style_name'];
 const EXTRA_COLUMNS = ['brand', 'season', 'hsn_code', 'mrp', 'size', 'color', 'style_name', 'item_name'];
 
+const { gstPerUnitSql, isPlainSql } = require('../saleCost');
+
 module.exports = (ipcMain, db) => {
   const insertProduct = db.prepare(`
     INSERT INTO products (name, sku, barcode, category_id, cost_price, selling_price, current_stock, min_stock_level,
@@ -38,6 +40,13 @@ module.exports = (ipcMain, db) => {
              JOIN purchases pu ON pu.id = pi.purchase_id
             WHERE pi.product_id = p.id AND pu.status = 'received' AND pi.landed_unit_cost IS NOT NULL
             ORDER BY pu.id DESC, pi.id DESC LIMIT 1) AS landed_cost,
+          -- the same cost with the GST that was paid on it (its share of the purchase's GST, per unit)
+          (SELECT COALESCE(pi.landed_unit_cost, pi.unit_cost)
+                  + COALESCE(pu.gst_amount, 0) * pi.unit_cost / NULLIF((SELECT SUM(x.quantity * x.unit_cost) FROM purchase_items x WHERE x.purchase_id = pu.id), 0)
+             FROM purchase_items pi
+             JOIN purchases pu ON pu.id = pi.purchase_id
+            WHERE pi.product_id = p.id AND pu.status = 'received' AND pi.landed_unit_cost IS NOT NULL
+            ORDER BY pu.id DESC, pi.id DESC LIMIT 1) AS cost_with_gst,
           -- when this product last came into stock: its newest received purchase, or when it was created
           MAX(p.created_at, COALESCE((SELECT MAX(COALESCE(pu.received_at, pu.purchase_date)) FROM purchase_items pi
              JOIN purchases pu ON pu.id = pi.purchase_id
@@ -205,6 +214,9 @@ module.exports = (ipcMain, db) => {
       const product = db.prepare('SELECT id, name, current_stock, cost_price, selling_price FROM products WHERE id = ?').get(productId);
       if (!product) return { success: false, message: 'Product not found' };
       const cost = product.cost_price || 0;
+      // on a plain invoice no GST is claimed, so the GST paid on the purchase is part of what the piece cost
+      const gstUnit = db.prepare(`SELECT ${gstPerUnitSql('p')} AS g FROM products p WHERE p.id = ?`).get(productId).g || 0;
+      const costOn = (r) => cost + (r.plain ? gstUnit : 0);
 
       const purchases = db.prepare(`
         SELECT 'purchase' AS type, COALESCE(pu.received_at, pu.purchase_date) AS date, 'Purchase #' || pu.id AS ref,
@@ -248,7 +260,7 @@ module.exports = (ipcMain, db) => {
       };
       const billColumns = `
                ii.unit_price AS list_price, COALESCE(ii.discount, 0) AS item_disc, ii.subtotal AS line, COALESCE(i.discount_amount, 0) AS disc, COALESCE(i.gst_amount, 0) AS gst,
-               COALESCE(i.gst_inclusive, 0) AS incl, COALESCE(i.gst_rate, 0) AS rate,
+               COALESCE(i.gst_inclusive, 0) AS incl, COALESCE(i.gst_rate, 0) AS rate, ${isPlainSql('i')} AS plain,
                (SELECT SUM(subtotal) FROM invoice_items WHERE invoice_id = i.id) AS inv_sub`;
 
       const sales = db.prepare(`
@@ -264,9 +276,10 @@ module.exports = (ipcMain, db) => {
         const total = exGst + gst;
         // per piece: Sold at (no GST) - discount = final price (no GST); GST on that; qty x (final + GST) = total
         const finalUnit = r.qty ? exGst / r.qty : 0;
-        return { type: r.type, date: r.date, ref: r.ref, party: r.party, qty: r.qty, unit_cost: null, landed_cost: cost,
+        const c = costOn(r);
+        return { type: r.type, date: r.date, ref: r.ref, party: r.party, qty: r.qty, unit_cost: null, landed_cost: c,
                  price: u.exUnit, discount_unit: u.exUnit - finalUnit, final_price: finalUnit, gst_unit: r.qty ? gst / r.qty : 0,
-                 ex_gst: exGst, gst, total, cost_total: r.qty * cost, profit: exGst - r.qty * cost };
+                 ex_gst: exGst, gst, total, cost_total: r.qty * c, profit: exGst - r.qty * c };
       });
 
       const saleReturns = db.prepare(`
@@ -286,12 +299,13 @@ module.exports = (ipcMain, db) => {
         const u = unitPricing(r);
         const total = -(exGst + gst);
         const finalUnit = r.ret_qty ? exGst / r.ret_qty : 0;
-        return { type: r.type, date: r.date, ref: r.ref, party: r.party, qty: -r.ret_qty, unit_cost: null, landed_cost: cost,
+        const c = costOn(r);
+        return { type: r.type, date: r.date, ref: r.ref, party: r.party, qty: -r.ret_qty, unit_cost: null, landed_cost: c,
                  price: u.exUnit, discount_unit: u.exUnit - finalUnit, final_price: finalUnit, gst_unit: r.ret_qty ? gst / r.ret_qty : 0,
                  gst: -gst, ex_gst: -exGst, total,
                  // the cost comes back only if the item went back into stock
-                 cost_total: r.restocked ? -r.ret_qty * cost : 0,
-                 profit: -exGst + (r.restocked ? r.ret_qty * cost : 0) };
+                 cost_total: r.restocked ? -r.ret_qty * c : 0,
+                 profit: -exGst + (r.restocked ? r.ret_qty * c : 0) };
       });
 
       const rows = [
