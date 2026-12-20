@@ -212,19 +212,19 @@ export default function AnalyticsPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b text-left">
-                    <th className="py-2">Product</th>
-                    <th className="py-2 text-right">Qty</th>
-                    <th className="py-2 text-right">Profit</th>
-                    <th className="py-2 text-right">Margin</th>
+                    <th className="py-2 pr-4">Product</th>
+                    <th className="py-2 px-4 text-right w-16">Qty</th>
+                    <th className="py-2 px-4 text-right w-28">Profit</th>
+                    <th className="py-2 pl-4 text-right w-24">Margin</th>
                   </tr>
                 </thead>
                 <tbody>
                   {profitAnalysis.map(p => (
                     <tr key={p.id} className="border-b">
-                      <td className="py-2">{p.name}</td>
-                      <td className="py-2 text-right">{p.quantity_sold}</td>
-                      <td className="py-2 text-right">₹{inr(p.profit, 0)}</td>
-                      <td className="py-2 text-right">{p.margin}%</td>
+                      <td className="py-2 pr-4 break-words">{p.name}</td>
+                      <td className="py-2 px-4 text-right tabular-nums whitespace-nowrap">{p.quantity_sold}</td>
+                      <td className="py-2 px-4 text-right tabular-nums whitespace-nowrap font-medium">₹{inr(p.profit, 0)}</td>
+                      <td className="py-2 pl-4 text-right tabular-nums whitespace-nowrap text-gray-600">{p.margin}%</td>
                     </tr>
                   ))}
                   {profitAnalysis.length === 0 && (
@@ -239,17 +239,17 @@ export default function AnalyticsPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b text-left">
-                    <th className="py-2">Category</th>
-                    <th className="py-2 text-right">Items Sold</th>
-                    <th className="py-2 text-right">Revenue</th>
+                    <th className="py-2 pr-4">Category</th>
+                    <th className="py-2 px-4 text-right w-24">Items Sold</th>
+                    <th className="py-2 pl-4 text-right w-32">Revenue</th>
                   </tr>
                 </thead>
                 <tbody>
                   {categoryPerformance.map((c, i) => (
                     <tr key={i} className="border-b">
-                      <td className="py-2">{c.category || 'Uncategorized'}</td>
-                      <td className="py-2 text-right">{c.items_sold}</td>
-                      <td className="py-2 text-right">₹{inr(c.revenue, 0)}</td>
+                      <td className="py-2 pr-4 break-words">{c.category || 'Uncategorized'}</td>
+                      <td className="py-2 px-4 text-right tabular-nums whitespace-nowrap">{c.items_sold}</td>
+                      <td className="py-2 pl-4 text-right tabular-nums whitespace-nowrap font-medium">₹{inr(c.revenue, 0)}</td>
                     </tr>
                   ))}
                   {categoryPerformance.length === 0 && (
