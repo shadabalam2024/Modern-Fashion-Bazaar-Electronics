@@ -61,7 +61,7 @@ module.exports = (ipcMain, db) => {
 
   // Validates the payload, recomputes every figure from it (the renderer's numbers are only a
   // preview) and writes the purchase header + lines. Used for both create and edit.
-  function savePurchase({ purchaseId, supplierId, userId, supplierBillNo, supplierGstin, billDate, discount, gstRate, gstInCost, transportCost, items }) {
+  function savePurchase({ purchaseId, supplierId, userId, supplierBillNo, supplierGstin, billDate, discount, gstRate, transportCost, items }) {
     if (!supplierId) throw new Error('Select a supplier');
     if (!items || items.length === 0) throw new Error('Cannot create a purchase order with no items');
     for (const item of items) {
@@ -71,7 +71,7 @@ module.exports = (ipcMain, db) => {
     if (Number(transportCost) < 0) throw new Error('Transport cost cannot be negative');
     if (Number(discount) < 0) throw new Error('Discount cannot be negative');
 
-    const totals = computePurchaseTotals({ items, discount, gstRate, transport: transportCost, gstInCost: !!gstInCost });
+    const totals = computePurchaseTotals({ items, discount, gstRate, transport: transportCost });
 
     return db.transaction(() => {
       // the supplier's GST number lives on the supplier, so it is remembered for their next purchase
@@ -84,7 +84,7 @@ module.exports = (ipcMain, db) => {
       let oldItems = [];
       const header = [
         supplierId, totals.grandTotal, totals.transport, supplierBillNo || null, billDate || null,
-        totals.discount, Number(gstRate) || 0, totals.gstAmount, gstInCost ? 1 : 0, totals.roundOff
+        totals.discount, Number(gstRate) || 0, totals.gstAmount, 0, totals.roundOff
       ];
       if (id) {
         const existing = db.prepare('SELECT status FROM purchases WHERE id = ?').get(id);

@@ -44,7 +44,6 @@ export default function PurchasePage() {
   const [items, setItems] = useState([])
   const [discount, setDiscount] = useState('')
   const [gstRate, setGstRate] = useState(DEFAULT_GST_RATE)
-  const [gstInCost, setGstInCost] = useState(true)
   const [transportCost, setTransportCost] = useState('')
   const [editingId, setEditingId] = useState(null)
   const [editingReceived, setEditingReceived] = useState(false) // editing a purchase whose goods are already in stock
@@ -306,7 +305,7 @@ export default function PurchasePage() {
   }
 
   // ---- totals (live preview; the backend recomputes on save)
-  const totals = computePurchaseTotals({ items, discount, gstRate, transport: transportCost, gstInCost })
+  const totals = computePurchaseTotals({ items, discount, gstRate, transport: transportCost })
   const landedFor = (index) => totals.landed[index]
   // Selling price shown/saved for a line: derived from landed cost + markup % when a markup is set
   const sellingFor = (item, index) => (
@@ -356,7 +355,6 @@ export default function PurchasePage() {
     setBillDate(todayStr())
     setDiscount('')
     setGstRate(DEFAULT_GST_RATE)
-    setGstInCost(true)
     setTransportCost('')
     setEditingId(null)
     setImportIssues([])
@@ -389,7 +387,6 @@ export default function PurchasePage() {
       billDate,
       discount: totals.discount,
       gstRate: parseFloat(gstRate) || 0,
-      gstInCost,
       transportCost: totals.transport,
       items: items.map((i, idx) => ({
         product_id: i.product_id,
@@ -433,7 +430,6 @@ export default function PurchasePage() {
     setBillDate(p.bill_date || todayStr())
     setDiscount(p.discount_amount ? String(p.discount_amount) : '')
     setGstRate(p.gst_rate ? String(p.gst_rate) : '')
-    setGstInCost(!!p.gst_in_cost)
     setTransportCost(p.transport_cost ? String(p.transport_cost) : '')
     setItems(p.items.map(i => ({
       product_id: i.product_id, name: i.product_name, unit_cost: i.unit_cost, quantity: i.quantity, subtotal: i.subtotal,
@@ -808,7 +804,7 @@ export default function PurchasePage() {
                       <th className="py-2 px-1 text-center">Unit Cost</th>
                       <th className="py-2 px-1 text-center" title="GST on this item, per unit (from the GST % in the summary)">GST</th>
                       <th className="py-2 px-1 text-center" title="Transport cost shared by value, per unit">Transport</th>
-                      <th className="py-2 px-1 text-center" title="Unit cost + GST + transport (less this item's share of any discount)">Landed Cost</th>
+                      <th className="py-2 px-1 text-center" title="Unit cost + transport (less this item's share of any discount). GST is not included: it is claimed back">Landed Cost</th>
                       <th className="py-2 px-1 text-center">MRP</th>
                       <th className="py-2 px-1 text-center" title="Markup on the landed cost; fills in the selling price">Markup %</th>
                       <th className="py-2 px-1 text-center">Selling</th>
@@ -860,7 +856,7 @@ export default function PurchasePage() {
               </div>
               {items.length > 0 && (
                 <p className="text-xs text-gray-400 mt-2">
-                  Landed cost = unit cost + GST + transport per unit (less the item's share of any discount). GST is only counted while "add it to the item cost" is ticked below the GST %. A markup % sets the selling price from it. MRP and selling price update the product when the purchase is received.
+                  Landed cost = unit cost + transport per unit (less the item's share of any discount). GST is not part of it, because the GST paid is claimed back. A markup % sets the selling price from it. MRP and selling price update the product when the purchase is received.
                 </p>
               )}
             </div>
@@ -887,10 +883,9 @@ export default function PurchasePage() {
                 </Field>
               </div>
               {totals.gstAmount > 0 && (
-                <label className="flex items-start gap-2 text-xs text-gray-600 mb-3">
-                  <input type="checkbox" checked={gstInCost} onChange={(e) => setGstInCost(e.target.checked)} className="mt-0.5" />
-                  <span>I can't claim this GST back - add it to the item cost</span>
-                </label>
+                <p className="text-xs text-gray-500 mb-3">
+                  GST paid here is claimed back, so it is not added to the item cost. Enter each cost without GST.
+                </p>
               )}
               <Field label="Transport cost (shared across items by value)" className="mb-3">
                 <input
