@@ -42,6 +42,12 @@ function fixGstInCost(db, backupDir) {
         const after = stockAfter > 0 ? (h.stock_before * before + h.quantity * batch) / stockAfter : before;
         rows.push({ id: h.id, old: before, now: after, unit: batch, recorded: h.new_cost_price });
         cost = after;
+      } else if (h.old_cost_price != null && Math.abs(h.new_cost_price - h.old_cost_price) <= 0.02) {
+        // saving a product rounds its cost to 2 decimals (8214.2857 -> 8214.29), which the app logged as a "manual"
+        // change. That is not a cost anyone chose, so it must not freeze the cost: carry the running cost through.
+        const carried = cost ?? h.new_cost_price;
+        rows.push({ id: h.id, old: carried, now: carried, unit: h.unit_cost, recorded: h.new_cost_price });
+        cost = carried;
       } else {
         // a cost typed in by hand stands as it was
         rows.push({ id: h.id, old: cost ?? h.old_cost_price, now: h.new_cost_price, unit: h.unit_cost, recorded: h.new_cost_price });
