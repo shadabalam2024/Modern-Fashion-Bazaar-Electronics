@@ -147,13 +147,16 @@ const CLEAR_SQL = `
   DELETE FROM activity_log;
   DELETE FROM invoice_items;
   DELETE FROM invoices;
+  DELETE FROM purchase_return_items;
+  DELETE FROM purchase_returns;
   DELETE FROM purchase_items;
   DELETE FROM purchases;
   DELETE FROM products;
   DELETE FROM customers;
   DELETE FROM categories;
   DELETE FROM suppliers;
-  DELETE FROM sqlite_sequence WHERE name IN ('products','customers','categories','invoices','invoice_items','purchases','purchase_items','suppliers');
+  DELETE FROM ledger_entries;
+  DELETE FROM sqlite_sequence WHERE name IN ('products','customers','categories','invoices','invoice_items','purchases','purchase_items','suppliers','purchase_returns','purchase_return_items','ledger_entries');
 `;
 
 function isEmpty(db) {

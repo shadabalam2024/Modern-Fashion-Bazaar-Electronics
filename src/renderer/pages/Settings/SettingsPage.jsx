@@ -577,7 +577,7 @@ function DemoDataTab() {
       <div className="border-t pt-6">
         <h3 className="font-bold text-red-600 mb-1">Clear All Shop Data</h3>
         <p className="text-sm text-gray-500 mb-3">
-          Deletes every product, customer, supplier, invoice, purchase, return and closing. Use this to remove demo data before real use. Cannot be undone - create a backup first if unsure.
+          Deletes every product, customer, supplier, invoice, purchase, return, closing, expense and owner-money entry, and the Activity Log. Use this to remove demo data before real use. Cannot be undone - create a backup first if unsure.
         </p>
         <label className="block text-sm font-medium mb-1">Type DELETE to enable</label>
         <input value={confirmText} onChange={e => setConfirmText(e.target.value)} className="border rounded px-3 py-2 mr-3" />
