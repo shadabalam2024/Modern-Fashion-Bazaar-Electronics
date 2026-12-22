@@ -7,7 +7,7 @@ const { up } = require('../caps');
 const CAPS_PRODUCT_COLUMNS = ['brand', 'item_name', 'color', 'season', 'size', 'style_name'];
 const EXTRA_COLUMNS = ['brand', 'season', 'hsn_code', 'mrp', 'size', 'color', 'style_name', 'item_name'];
 
-const { costWithGstSql, landedSql, isPlainSql } = require('../saleCost');
+const { gstPerUnitSql, isPlainSql, nextPieceCost, replayFifo } = require('../saleCost');
 
 module.exports = (ipcMain, db) => {
   const insertProduct = db.prepare(`
@@ -214,25 +214,57 @@ module.exports = (ipcMain, db) => {
       const product = db.prepare('SELECT id, name, current_stock, cost_price, selling_price FROM products WHERE id = ?').get(productId);
       if (!product) return { success: false, message: 'Product not found' };
       const cost = product.cost_price || 0;
-      // on a plain invoice no GST is claimed, so the item costs its Landing Cost + GST (as in the Inventory list)
-      const withGst = db.prepare(`SELECT ${costWithGstSql('p')} AS c FROM products p WHERE p.id = ?`).get(productId).c;
-      // a tax invoice's items cost their Landed (no GST) as shown in the Inventory list
-      const landedNow = db.prepare(`SELECT ${landedSql('p')} AS c FROM products p WHERE p.id = ?`).get(productId).c;
-      const costOn = (r) => (r.plain ? (withGst ?? cost) : (landedNow ?? cost));
+      // on a plain invoice no GST is claimed, so the GST paid on the purchase is part of what the piece cost
+      const gstUnit = db.prepare(`SELECT ${gstPerUnitSql('p')} AS g FROM products p WHERE p.id = ?`).get(productId).g || 0;
+      const lastUnitCost = db.prepare(`SELECT pi.unit_cost AS c FROM purchase_items pi JOIN purchases pu ON pu.id = pi.purchase_id
+        WHERE pi.product_id = ? AND pu.status = 'received' AND pi.landed_unit_cost IS NOT NULL ORDER BY pu.id DESC, pi.id DESC LIMIT 1`).get(productId)?.c ?? null;
+      // a bill line's cost is the one saved on it the day it was sold (a line without one uses today's)
+      const lineLanded = (r) => r.sc_landed ?? cost;
+      const lineGst = (r) => (r.sc_landed != null ? r.sc_gst : gstUnit);
+      const costOn = (r) => lineLanded(r) + (r.plain ? lineGst(r) : 0);
 
       const purchases = db.prepare(`
-        SELECT 'purchase' AS type, COALESCE(pu.received_at, pu.purchase_date) AS date, 'Purchase #' || pu.id AS ref,
+        SELECT 'purchase' AS type, pi.id AS item_id, COALESCE(pu.received_at, pu.purchase_date) AS date, 'Purchase #' || pu.id AS ref,
                s.name AS party, pi.quantity AS qty, pi.unit_cost AS unit_cost,
-               COALESCE(pi.landed_unit_cost, pi.unit_cost) AS landed_cost, pi.selling_price AS price
+               COALESCE(pi.landed_unit_cost, pi.unit_cost) AS landed_cost, pi.selling_price AS price,
+               COALESCE(pi.landed_unit_cost, pi.unit_cost)
+                 * (1 + COALESCE(pu.gst_amount, 0) / NULLIF((SELECT SUM(x.quantity * COALESCE(x.landed_unit_cost, x.unit_cost)) FROM purchase_items x WHERE x.purchase_id = pu.id), 0)) AS landed_gst
         FROM purchase_items pi
         JOIN purchases pu ON pu.id = pi.purchase_id
         JOIN suppliers s ON s.id = pu.supplier_id
         WHERE pi.product_id = ? AND pu.status = 'received'
       `).all(productId);
 
+      // Replay the item's stock: which purchase (batch 1, 2, 3 ... in the order bought) each sale took its pieces from,
+      // and how many pieces of each purchase are still on the shelf (the oldest stock is sold first)
+      const fifo = {};
+      replayFifo(db, productId, fifo);
+      const leftByItem = new Map();
+      for (const l of fifo.queue) if (l.itemId != null) leftByItem.set(l.itemId, (leftByItem.get(l.itemId) || 0) + l.qty);
+      for (const r of purchases) { r.left = leftByItem.get(r.item_id) ?? 0; r.batch = fifo.batchOf.get(r.item_id) ?? null; }
+      const batchesOf = (lineId) => {
+        const out = [];
+        for (const part of fifo.parts.get(lineId) || []) {
+          const key = part.opening ? 'Opening stock' : part.itemId != null ? fifo.batchOf.get(part.itemId) : null;
+          const prev = out.find(o => o.batch === key);
+          if (prev) prev.qty += part.qty; else out.push({ batch: key, qty: part.qty });
+        }
+        return out;
+      };
+
+      // the purchase price of the newest purchase on or before a given date (what was paid the last time before then)
+      const buyPriceAt = (date) => {
+        let best = null;
+        for (const pu of purchases) {
+          if (String(pu.date) <= String(date) && (best === null || String(pu.date) >= String(best.date))) best = pu;
+        }
+        return best ? best.unit_cost : lastUnitCost;
+      };
+
       const supplierReturns = db.prepare(`
         SELECT 'supplier_return' AS type, pr.return_date AS date, 'Purchase #' || pr.purchase_id AS ref,
-               s.name AS party, -pri.quantity AS qty, pi.unit_cost AS unit_cost, pri.unit_cost AS landed_cost, NULL AS price
+               s.name AS party, -pri.quantity AS qty, pi.unit_cost AS unit_cost, pri.unit_cost AS landed_cost, NULL AS price,
+               pri.unit_cost + COALESCE(pu.gst_amount, 0) * pi.unit_cost / NULLIF((SELECT SUM(x.quantity * x.unit_cost) FROM purchase_items x WHERE x.purchase_id = pu.id), 0) AS landed_gst
         FROM purchase_return_items pri
         JOIN purchase_returns pr ON pr.id = pri.return_id
         JOIN purchase_items pi ON pi.id = pri.purchase_item_id
@@ -263,6 +295,7 @@ module.exports = (ipcMain, db) => {
       const billColumns = `
                ii.unit_price AS list_price, COALESCE(ii.discount, 0) AS item_disc, ii.subtotal AS line, COALESCE(i.discount_amount, 0) AS disc, COALESCE(i.gst_amount, 0) AS gst,
                COALESCE(i.gst_inclusive, 0) AS incl, COALESCE(i.gst_rate, 0) AS rate, ${isPlainSql('i')} AS plain,
+               ii.id AS line_id, ii.cost_landed AS sc_landed, COALESCE(ii.cost_gst, 0) AS sc_gst,
                (SELECT SUM(subtotal) FROM invoice_items WHERE invoice_id = i.id) AS inv_sub`;
 
       const sales = db.prepare(`
@@ -279,7 +312,7 @@ module.exports = (ipcMain, db) => {
         // per piece: Sold at (no GST) - discount = final price (no GST); GST on that; qty x (final + GST) = total
         const finalUnit = r.qty ? exGst / r.qty : 0;
         const c = costOn(r);
-        return { type: r.type, date: r.date, ref: r.ref, party: r.party, qty: r.qty, unit_cost: null, landed_cost: c,
+        return { type: r.type, date: r.date, ref: r.ref, party: r.party, invoice_type: r.plain ? 'plain' : 'tax', batches: batchesOf(r.line_id), qty: r.qty, unit_cost: buyPriceAt(r.date), landed_cost: lineLanded(r), landed_gst: lineLanded(r) + lineGst(r), cost_used: c,
                  price: u.exUnit, discount_unit: u.exUnit - finalUnit, final_price: finalUnit, gst_unit: r.qty ? gst / r.qty : 0,
                  ex_gst: exGst, gst, total, cost_total: r.qty * c, profit: exGst - r.qty * c };
       });
@@ -302,7 +335,7 @@ module.exports = (ipcMain, db) => {
         const total = -(exGst + gst);
         const finalUnit = r.ret_qty ? exGst / r.ret_qty : 0;
         const c = costOn(r);
-        return { type: r.type, date: r.date, ref: r.ref, party: r.party, qty: -r.ret_qty, unit_cost: null, landed_cost: c,
+        return { type: r.type, date: r.date, ref: r.ref, party: r.party, invoice_type: r.plain ? 'plain' : 'tax', qty: -r.ret_qty, unit_cost: buyPriceAt(r.date), landed_cost: lineLanded(r), landed_gst: lineLanded(r) + lineGst(r), cost_used: c,
                  price: u.exUnit, discount_unit: u.exUnit - finalUnit, final_price: finalUnit, gst_unit: r.ret_qty ? gst / r.ret_qty : 0,
                  gst: -gst, ex_gst: -exGst, total,
                  // the cost comes back only if the item went back into stock
@@ -318,6 +351,7 @@ module.exports = (ipcMain, db) => {
       ].sort((a, b) => String(b.date).localeCompare(String(a.date)));
 
       const sum = (list, f) => list.reduce((t, r) => t + f(r), 0);
+      const next = nextPieceCost(db, productId);
       const summary = {
         bought_qty: sum(purchases, r => r.qty) + sum(supplierReturns, r => r.qty),
         bought_total: sum(purchases, r => r.qty * r.landed_cost) + sum(supplierReturns, r => r.qty * r.landed_cost),
@@ -327,6 +361,9 @@ module.exports = (ipcMain, db) => {
         profit: sum(sales, r => r.profit) + sum(saleReturns, r => r.profit),
         stock: product.current_stock,
         cost_price: cost,
+        // what the next piece sold costs (the oldest piece still in stock): landed, and landed + its GST
+        next_cost: next ? next.landed : null,
+        next_cost_with_gst: next ? next.landed + next.gst : null,
         selling_price: product.selling_price
       };
       return { success: true, product, rows, summary };

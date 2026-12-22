@@ -688,26 +688,31 @@ export default function InventoryPage() {
                 || (historyFilter === 'purchases' && r.type === 'purchase')
                 || (historyFilter === 'sales' && r.type === 'sale')
                 || (historyFilter === 'returns' && (r.type === 'sale_return' || r.type === 'supplier_return')))
+              // newest purchase first (rows are newest first): its landed cost, and landed + the GST paid on it
+              const lastBuy = itemHistory.rows.find(r => r.type === 'purchase')
               const cards = [
                 ['Units bought', inr(s.bought_qty)],
                 ['Total purchase cost', `₹${inr(s.bought_total, 2)}`],
                 ['Units sold', inr(s.sold_qty)],
                 ['Sales (no GST)', `₹${inr(s.sold_total, 2)}`],
                 ['Profit earned', `₹${inr(s.profit, 2)}`, s.profit < 0 ? 'text-red-600' : 'text-green-700'],
-                ['In stock now', inr(s.stock)]
+                ['In stock now', inr(s.stock)],
+                ['Latest landed cost', lastBuy ? `₹${inr(lastBuy.landed_cost, 2)}` : '—', null, lastBuy && lastBuy.landed_gst != null ? `+ GST ₹${inr(lastBuy.landed_gst, 2)}` : null],
+                ['Oldest stock cost', s.next_cost != null ? `₹${inr(s.next_cost, 2)}` : '—', null, s.next_cost_with_gst != null ? `+ GST ₹${inr(s.next_cost_with_gst, 2)}` : null]
               ]
               return (
                 <>
-                  <div className="grid grid-cols-2 md:grid-cols-6 gap-3 mb-3">
-                    {cards.map(([label, value, color]) => (
+                  <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3 mb-3">
+                    {cards.map(([label, value, color, sub]) => (
                       <div key={label} className="border rounded p-3 bg-gray-50">
                         <div className="text-xs text-gray-500">{label}</div>
                         <div className={`text-lg font-bold ${color || ''}`}>{value}</div>
+                        {sub && <div className="text-xs text-gray-500">{sub}</div>}
                       </div>
                     ))}
                   </div>
                   <p className="text-xs text-gray-400 mb-3">
-                    Current cost ₹{inr(s.cost_price, 2)} (average landed cost) · current selling price ₹{inr(s.selling_price, 2)}. Each sale reads like the printed bill, per piece: Rate (after the discount, without GST) + Tax = Price (1 pc); Qty x Price = Total (what the customer paid). Profit / Loss = (Rate - Landed) x Qty. Hover a Rate to see the price and discount it came from. GST collected: ₹{inr(s.sold_gst || 0, 2)}.
+                    Oldest stock is sold first. Each sale's profit uses the landed cost of the pieces it took (saved on the bill the day it was sold, so later purchases never change it); "Oldest stock cost" is what the next piece sold will cost · current selling price ₹{inr(s.selling_price, 2)}. Each sale reads like the printed bill, per piece: Rate (after the discount, without GST) + Tax = Price (1 pc); Qty x Price = Total (what the customer paid). Profit / Loss = (Rate - Landed) x Qty on a tax invoice, and (Rate - Landed + GST) x Qty on a plain invoice (no GST is claimed there). Hover a Rate to see the price and discount it came from. GST collected: ₹{inr(s.sold_gst || 0, 2)}.
                   </p>
                   <div className="flex rounded border overflow-hidden text-sm w-fit mb-3">
                     {[['all', 'All'], ['purchases', 'Purchases'], ['sales', 'Sales'], ['returns', 'Returns']].map(([key, label]) => (
@@ -717,7 +722,7 @@ export default function InventoryPage() {
                   </div>
                   {rows.length === 0 ? <p className="text-gray-400 py-6 text-center">Nothing recorded yet</p> : (
                     <div className="overflow-x-auto">
-                      <table className="w-full min-w-[1100px] text-sm border-collapse">
+                      <table className="w-full min-w-[1200px] text-sm border-collapse">
                         <thead>
                           <tr className="border-b text-left">
                             <th className="py-2 px-2">Date</th>
@@ -725,7 +730,8 @@ export default function InventoryPage() {
                             <th className="py-2 px-2">Supplier / Customer</th>
                             <th className="py-2 px-2">Ref</th>
                             <th className="py-2 px-2 text-right" title="Supplier price per unit">Cost</th>
-                            <th className="py-2 px-2 text-right" title="Purchases: cost + transport per unit, less any supplier discount share (no GST, it is claimed back). Sales: the item's current average cost, which profit is worked out from">Landed</th>
+                            <th className="py-2 px-2 text-right" title="Purchases: cost + transport per unit, less any supplier discount share (no GST, it is claimed back). Sales: the item's average landed cost">Landed</th>
+                            <th className="py-2 px-2 text-right" title="Landed cost plus the GST paid on it. On a plain (non-tax) invoice no GST is claimed, so this is what profit is worked out from; on a tax invoice profit uses Landed">Landed + GST</th>
                             <th className="py-2 px-2 text-right" title="The rate on the printed bill: one piece after the discount, without GST. Hover a rate to see the price and discount it came from">Rate</th>
                             <th className="py-2 px-2 text-right" title="GST on one piece, worked out on the rate">Tax</th>
                             <th className="py-2 px-2 text-right" title="Rate + Tax: what the customer pays for one piece">Price (1 pc)</th>
@@ -740,11 +746,37 @@ export default function InventoryPage() {
                               <td className="py-2 px-2 whitespace-nowrap">{new Date(r.date).toLocaleDateString()}</td>
                               <td className="py-2 px-2 whitespace-nowrap">
                                 <span className={`px-2 py-0.5 rounded text-xs ${r.type === 'purchase' ? 'bg-blue-100 text-blue-700' : r.type === 'sale' ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'}`}>{typeLabel[r.type]}</span>
+                                {r.type === 'purchase' && r.batch != null && (
+                                  <span className="ml-2 text-xs font-semibold text-gray-700 whitespace-nowrap" title="Batches are numbered in the order they were bought">Batch {r.batch}</span>
+                                )}
+                                {r.type === 'purchase' && r.left != null && (
+                                  <span className={`ml-2 text-xs whitespace-nowrap ${r.left > 0 ? 'text-blue-700 font-medium' : 'text-gray-400'}`}
+                                    title="Pieces of this purchase still in stock (the oldest stock is sold first)">
+                                    {r.left > 0 ? `${r.left} left` : 'all sold'}
+                                  </span>
+                                )}
+                                {r.type === 'sale' && r.batches && r.batches.length > 0 && (
+                                  <span className="ml-2 text-xs text-gray-600 whitespace-nowrap" title="The stock these pieces were taken from (oldest first)">
+                                    from {r.batches.map(x => {
+                                      const name = x.batch === 'Opening stock' ? 'opening stock' : x.batch == null ? 'unknown stock' : `Batch ${x.batch}`
+                                      return r.batches.length > 1 ? `${name} (${x.qty})` : name
+                                    }).join(', ')}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2 px-2">{r.party}</td>
-                              <td className="py-2 px-2 text-gray-500 whitespace-nowrap">{r.ref}</td>
+                              <td className="py-2 px-2 text-gray-500 whitespace-nowrap">
+                                {r.ref}
+                                {r.invoice_type && (
+                                  <span className={`ml-2 px-1.5 py-0.5 rounded text-xs ${r.invoice_type === 'tax' ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100 text-gray-600'}`}
+                                    title={r.invoice_type === 'tax' ? 'Tax invoice: GST is claimed back, profit uses Landed' : 'Plain invoice: no GST is claimed, profit uses Landed + GST'}>
+                                    {r.invoice_type === 'tax' ? 'Tax inv' : 'Non-tax'}
+                                  </span>
+                                )}
+                              </td>
                               <td className="py-2 px-2 text-right">{r.unit_cost != null ? `₹${inr(r.unit_cost, 2)}` : '—'}</td>
                               <td className="py-2 px-2 text-right">{r.landed_cost != null ? `₹${inr(r.landed_cost, 2)}` : '—'}</td>
+                              <td className="py-2 px-2 text-right">{r.landed_gst != null ? `₹${inr(r.landed_gst, 2)}` : '—'}</td>
                               <td className="py-2 px-2 text-right" title={isSaleRow(r) ? `Price ₹${inr(r.price, 2)} less discount ₹${inr(r.discount_unit, 2)} per piece` : undefined}>{isSaleRow(r) ? `₹${inr(r.final_price, 2)}` : '—'}</td>
                               <td className="py-2 px-2 text-right">{isSaleRow(r) ? `₹${inr(r.gst_unit, 2)}` : '—'}</td>
                               <td className="py-2 px-2 text-right">{isSaleRow(r) ? `₹${inr(r.final_price + r.gst_unit, 2)}` : '—'}</td>
