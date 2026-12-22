@@ -325,6 +325,8 @@ class ShopDatabase {
     addColumnIfMissing('invoices', 'gst_rate', 'REAL');
     addColumnIfMissing('invoices', 'gst_inclusive', 'INTEGER DEFAULT 0');
     addColumnIfMissing('invoices', 'invoice_type', 'TEXT');
+    addColumnIfMissing('invoice_items', 'cost_landed', 'REAL');  // what one piece cost on the day it was sold (no GST)
+    addColumnIfMissing('invoice_items', 'cost_gst', 'REAL');     // GST paid per piece then (counted as cost on a plain invoice)
     addColumnIfMissing('suppliers', 'gstin', 'TEXT');
     addColumnIfMissing('purchases', 'received_at', 'DATETIME');
     addColumnIfMissing('purchase_items', 'landed_unit_cost', 'REAL');
@@ -384,6 +386,9 @@ class ShopDatabase {
     require('../gstCostFix').fixGstInCost(this.db, require('path').join(app.getPath('userData'), 'backups'));
     // databases corrected by the first version of the above (1.0.29) can still hold a product's old GST-inclusive cost
     require('../gstCostFix').repairStuckCosts(this.db, require('path').join(app.getPath('userData'), 'backups'));
+
+    // every bill line keeps the cost it had on the day it was sold (old lines are filled in once, after the fixes above)
+    require('../saleCost').backfillSaleCosts(this.db, require('path').join(app.getPath('userData'), 'backups'));
   }
 
   prepare(sql) {

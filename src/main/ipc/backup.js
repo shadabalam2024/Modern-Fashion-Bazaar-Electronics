@@ -5,6 +5,7 @@ const { dialog } = require('electron');
 const { checkPermission, clearSession } = require('../session');
 const { buildInventoryWorkbook } = require('../excelExport');
 const { buildBackup, applyBackup, restoreLogo } = require('../jsonBackup');
+const { backfillSaleCosts } = require('../saleCost');
 const Database = require('better-sqlite3');
 
 const MAX_JSON_BYTES = 200 * 1024 * 1024;
@@ -65,6 +66,12 @@ module.exports = (ipcMain, db) => {
       await db.backup(safetyPath);
 
       const counts = applyBackup(db, data);
+      // a backup made by an older version can still hold GST inside item costs and has no saved cost on its bill
+      // lines: put the costs right first, then fill each bill line in as of its sale day
+      const { fixGstInCost, repairStuckCosts } = require('../gstCostFix');
+      fixGstInCost(db, backupDir);
+      repairStuckCosts(db, backupDir);
+      backfillSaleCosts(db);
       restoreLogo(db, data, app.getPath('userData'));
 
       // Users/roles were replaced, so the current login may no longer exist - make them log in again

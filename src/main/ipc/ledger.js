@@ -117,8 +117,9 @@ function computeLedger(db, from, to) {
       WHERE DATE(i.invoice_date) BETWEEN ? AND ?
     `).get(from, to).cost;
     const restockedCost = db.prepare(`
-      SELECT COALESCE(SUM(ri.quantity * ${saleUnitCostSql('p', 'i')}), 0) AS cost
+      SELECT COALESCE(SUM(ri.quantity * ${saleUnitCostSql('p', 'i', 'ii')}), 0) AS cost
       FROM return_items ri
+      JOIN invoice_items ii ON ii.id = ri.invoice_item_id
       JOIN returns r ON ri.return_id = r.id
       JOIN invoices i ON r.invoice_id = i.id
       JOIN products p ON ri.product_id = p.id

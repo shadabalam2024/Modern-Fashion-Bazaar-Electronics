@@ -1,9 +1,10 @@
 const { checkPermission, requireLoginOrTrusted, getSession } = require('../session');
-const { saleUnitCostSql } = require('../saleCost');
+const { saleUnitCostSql, currentSaleCost } = require('../saleCost');
 
 // What a bill earned: what the customer paid without GST, less money refunded (also without GST),
-// less what the items still with the customer cost us (current average landed cost, plus the purchase GST
-// on a plain invoice since none is claimed there; returned pieces are back on the shelf). Only the Admin sees it.
+// less what the items still with the customer cost us (the landed cost saved on each line the day it was
+// sold - oldest stock first - plus the purchase GST on a plain invoice since none is claimed there; returned pieces are back on the shelf).
+// Only the Admin sees it.
 const BILL_COST_SQL = `
   (SELECT COALESCE(SUM((ii.quantity - COALESCE((SELECT SUM(ri.quantity) FROM return_items ri WHERE ri.invoice_item_id = ii.id), 0)) * ${saleUnitCostSql('p', 'i')}), 0)
      FROM invoice_items ii JOIN products p ON p.id = ii.product_id WHERE ii.invoice_id = i.id)`;
@@ -55,6 +56,8 @@ module.exports = (ipcMain, db) => {
         const reduceStock = db.prepare('UPDATE products SET current_stock = current_stock - ? WHERE id = ?');
         for (const item of items) {
           totalAmount += item.subtotal;
+          // what these pieces cost (the oldest stock goes first), worked out before the stock is reduced
+          item.cost = currentSaleCost(db, item.product_id, item.quantity);
           if (!item.isCustom) {
             reduceStock.run(item.quantity, item.product_id);
           }
@@ -89,12 +92,13 @@ module.exports = (ipcMain, db) => {
         `).run(billNumber, customerId || null, totalAmount, discount, gstAmount, gstRate, gstInclusive ? 1 : 0, invoiceKind, amountPaid, paymentMode, userId);
 
         const itemInsert = db.prepare(`
-          INSERT INTO invoice_items (invoice_id, product_id, quantity, unit_price, discount, subtotal)
-          VALUES (?, ?, ?, ?, ?, ?)
+          INSERT INTO invoice_items (invoice_id, product_id, quantity, unit_price, discount, subtotal, cost_landed, cost_gst)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `);
 
         for (const item of items) {
-          itemInsert.run(invoice.lastInsertRowid, item.product_id, item.quantity, item.unit_price, item.itemDiscount || 0, item.subtotal);
+          // the cost is saved on the line, so a later purchase never changes this bill's profit
+          itemInsert.run(invoice.lastInsertRowid, item.product_id, item.quantity, item.unit_price, item.itemDiscount || 0, item.subtotal, item.cost.landed, item.cost.gst);
         }
 
         return invoice.lastInsertRowid;
@@ -169,7 +173,15 @@ module.exports = (ipcMain, db) => {
           clean.push({ product_id: item.product_id, quantity: qty, unit_price: unitPrice, itemDiscount,
                        subtotal: lineTotal - itemDiscount, isCustom: !!p.is_custom });
         }
+        // an item that was already on the bill in the same quantity keeps the cost saved when it was sold; anything
+        // else is costed now (oldest stock first), before its stock is taken out
+        const oldCosts = new Map();
+        for (const l of db.prepare('SELECT product_id, quantity, cost_landed, cost_gst FROM invoice_items WHERE invoice_id = ? AND cost_landed IS NOT NULL').all(invoiceId)) {
+          if (!oldCosts.has(l.product_id)) oldCosts.set(l.product_id, { qty: l.quantity, landed: l.cost_landed, gst: l.cost_gst || 0 });
+        }
         for (const item of clean) {
+          const old = oldCosts.get(item.product_id);
+          item.cost = old && old.qty === item.quantity ? old : currentSaleCost(db, item.product_id, item.quantity);
           if (!item.isCustom) reduceStock.run(item.quantity, item.product_id);
         }
 
@@ -210,11 +222,11 @@ module.exports = (ipcMain, db) => {
         // 5. write the bill
         db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(invoiceId);
         const itemInsert = db.prepare(`
-          INSERT INTO invoice_items (invoice_id, product_id, quantity, unit_price, discount, subtotal)
-          VALUES (?, ?, ?, ?, ?, ?)
+          INSERT INTO invoice_items (invoice_id, product_id, quantity, unit_price, discount, subtotal, cost_landed, cost_gst)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `);
         for (const item of clean) {
-          itemInsert.run(invoiceId, item.product_id, item.quantity, item.unit_price, item.itemDiscount, item.subtotal);
+          itemInsert.run(invoiceId, item.product_id, item.quantity, item.unit_price, item.itemDiscount, item.subtotal, item.cost.landed, item.cost.gst);
         }
         db.prepare('UPDATE invoices SET total_amount = ?, discount_amount = ?, gst_amount = ?, gst_rate = ?, amount_paid = ? WHERE id = ?')
           .run(totalAmount, billDiscount, gstAmount, gstRate, amountPaid, invoiceId);
@@ -247,10 +259,11 @@ module.exports = (ipcMain, db) => {
         WHERE i.id = ?
       `).get(invoiceId);
       const items = db.prepare(`
-        SELECT ii.*, p.name as product_name, p.barcode, p.hsn_code, p.current_stock, p.is_custom, p.cost_price AS unit_cost,
+        SELECT ii.*, p.name as product_name, p.barcode, p.hsn_code, p.current_stock, p.is_custom, ${saleUnitCostSql('p', 'i', 'ii')} AS unit_cost,
           COALESCE((SELECT SUM(quantity) FROM return_items WHERE invoice_item_id = ii.id), 0) AS returned_qty
         FROM invoice_items ii
         JOIN products p ON ii.product_id = p.id
+        JOIN invoices i ON i.id = ii.invoice_id
         WHERE ii.invoice_id = ?
       `).all(invoiceId);
 
