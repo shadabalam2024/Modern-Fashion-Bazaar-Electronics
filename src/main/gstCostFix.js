@@ -113,7 +113,7 @@ function fixGstInCost(db, backupDir) {
 // Safe to repeat (nothing matches once repaired); a backup is made first, and without one nothing changes.
 function repairStuckCosts(db, backupDir) {
   const TOL = 0.02;
-  const ids = db.prepare("SELECT DISTINCT product_id FROM cost_price_history WHERE source != 'purchase' OR purchase_id IS NULL").all().map(r => r.product_id);
+  const ids = db.prepare("SELECT DISTINCT product_id FROM cost_price_history").all().map(r => r.product_id);
   if (ids.length === 0) return null;
 
   const getHistory = db.prepare('SELECT * FROM cost_price_history WHERE product_id = ? ORDER BY changed_at, id');
@@ -124,26 +124,36 @@ function repairStuckCosts(db, backupDir) {
      WHERE pi.purchase_id = ? AND pi.product_id = ?`);
   const getProduct = db.prepare('SELECT cost_price FROM products WHERE id = ?');
 
-  // detect = false: take every typed cost as it stands (must reproduce what is recorded today)
-  // detect = true: carry the true running cost through the rounding rows
+  // Walks a product's cost history on two bases at once: cs = with the GST taken out of the purchases (the true cost),
+  // ci = with it left in (what the old version recorded). A cost typed by hand sets both.
+  // detect = true: a typed cost that equals ci but not cs is a rounded copy of the old GST-inclusive cost, so the
+  // true running cost is carried through it instead.
   const walk = (productId, detect) => {
     const hist = getHistory.all(productId);
-    let cs = null, ci = null; // running cost without GST in it / with GST in it
+    if (hist.length === 0) return null;
+    let cs = null, ci = null;
+    let seenPurchase = false;
     const rows = [], stuck = [];
     for (const h of hist) {
       if (h.source === 'purchase' && h.purchase_id) {
-        if (h.stock_before == null) return null;
+        // very old rows have no "stock before": for a product's first purchase that means there was none
+        // (a later purchase bought at the very cost the product already had leaves the average where it was, whatever the stock)
+        const unchanged = h.old_cost_price != null && h.unit_cost != null
+          && Math.abs(h.new_cost_price - h.old_cost_price) <= 0.05 && Math.abs(h.unit_cost - h.old_cost_price) <= 0.05;
+        const stockBefore = h.stock_before ?? (!seenPurchase || unchanged ? 0 : null);
+        if (stockBefore == null) return null;
+        seenPurchase = true;
         const lines = getLines.all(h.purchase_id, productId);
         const qty = lines.reduce((t, l) => t + l.quantity, 0);
         if (!lines.length || qty <= 0) return null;
         const batchC = lines.reduce((t, l) => t + l.quantity * l.landed, 0) / qty;
         const batchI = lines.reduce((t, l) => t + l.quantity * (l.landed + (l.gst_unit || 0)), 0) / qty;
-        const after = stock => (before, batch) => stock > 0 ? (h.stock_before * before + h.quantity * batch) / stock : before;
-        const mix = after(h.stock_before + h.quantity);
+        const stockAfter = stockBefore + h.quantity;
+        const mix = (before, batch) => stockAfter > 0 ? (stockBefore * before + h.quantity * batch) / stockAfter : before;
         const beforeC = cs ?? h.old_cost_price ?? 0, beforeI = ci ?? h.old_cost_price ?? 0;
-        const afterC = mix(beforeC, batchC);
-        rows.push({ id: h.id, old: beforeC, now: afterC, unit: batchC, recorded: h.new_cost_price });
-        cs = afterC; ci = mix(beforeI, batchI);
+        const afterC = mix(beforeC, batchC), afterI = mix(beforeI, batchI);
+        rows.push({ id: h.id, old: beforeC, now: afterC, nowI: afterI, unit: batchC, recorded: h.new_cost_price, purchase: true });
+        cs = afterC; ci = afterI;
       } else if (detect && cs != null && ci != null && Math.abs(h.new_cost_price - ci) <= TOL && Math.abs(h.new_cost_price - cs) > TOL) {
         rows.push({ id: h.id, old: cs, now: cs, unit: h.unit_cost, recorded: h.new_cost_price });
         stuck.push(h.id);
@@ -152,17 +162,27 @@ function repairStuckCosts(db, backupDir) {
         cs = ci = h.new_cost_price;
       }
     }
-    return { rows, cost: cs, stuck };
+    return { rows, cost: cs, costI: ci, stuck };
+  };
+
+  // A history can be trusted when it reproduces what is recorded - either on the corrected basis (already worked
+  // over by the first correction) or on the GST-inclusive basis (the first correction skipped the product).
+  const matches = (w, current, key) => {
+    const finalCost = key === 'now' ? w.cost : w.costI;
+    return Math.abs(finalCost - current.cost_price) <= 0.05
+      && w.rows.every(r => !r.purchase || Math.abs(r[key] - r.recorded) <= 0.05);
   };
 
   const fixes = [];
   for (const productId of ids) {
-    const asRecorded = walk(productId, false);
     const current = getProduct.get(productId);
-    if (!asRecorded || !current || Math.abs(asRecorded.cost - current.cost_price) > 0.05
-        || !asRecorded.rows.every(r => Math.abs(r.now - r.recorded) < 0.05)) continue; // history can't be trusted
+    const plain = walk(productId, false);
+    if (!current || !plain) continue;
+    // the stored costs are on the corrected basis, or on the GST-inclusive one (typed costs set both bases, so
+    // a product whose last typed cost is the final cost fits either way and is left alone below)
+    if (!(matches(plain, current, 'now') || matches(plain, current, 'nowI'))) continue;
     const repaired = walk(productId, true);
-    if (repaired && repaired.stuck.length) fixes.push({ productId, ...repaired });
+    if (repaired && Math.abs(repaired.cost - current.cost_price) > 0.02) fixes.push({ productId, ...repaired });
   }
   if (fixes.length === 0) return null;
 
