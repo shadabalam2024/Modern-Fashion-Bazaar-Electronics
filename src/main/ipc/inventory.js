@@ -7,7 +7,7 @@ const { up } = require('../caps');
 const CAPS_PRODUCT_COLUMNS = ['brand', 'item_name', 'color', 'season', 'size', 'style_name'];
 const EXTRA_COLUMNS = ['brand', 'season', 'hsn_code', 'mrp', 'size', 'color', 'style_name', 'item_name'];
 
-const { gstPerUnitSql, isPlainSql } = require('../saleCost');
+const { costWithGstSql, isPlainSql } = require('../saleCost');
 
 module.exports = (ipcMain, db) => {
   const insertProduct = db.prepare(`
@@ -214,9 +214,9 @@ module.exports = (ipcMain, db) => {
       const product = db.prepare('SELECT id, name, current_stock, cost_price, selling_price FROM products WHERE id = ?').get(productId);
       if (!product) return { success: false, message: 'Product not found' };
       const cost = product.cost_price || 0;
-      // on a plain invoice no GST is claimed, so the GST paid on the purchase is part of what the piece cost
-      const gstUnit = db.prepare(`SELECT ${gstPerUnitSql('p')} AS g FROM products p WHERE p.id = ?`).get(productId).g || 0;
-      const costOn = (r) => cost + (r.plain ? gstUnit : 0);
+      // on a plain invoice no GST is claimed, so the item costs its Landing Cost + GST (as in the Inventory list)
+      const withGst = db.prepare(`SELECT ${costWithGstSql('p')} AS c FROM products p WHERE p.id = ?`).get(productId).c;
+      const costOn = (r) => (r.plain && withGst != null ? withGst : cost);
 
       const purchases = db.prepare(`
         SELECT 'purchase' AS type, COALESCE(pu.received_at, pu.purchase_date) AS date, 'Purchase #' || pu.id AS ref,
