@@ -105,4 +105,89 @@ function fixGstInCost(db, backupDir) {
   return report;
 }
 
-module.exports = { fixGstInCost };
+// Repair for databases that already went through the first version of the correction above (app 1.0.29).
+// That version mistook a rounding-only "manual" cost (8214.2857 saved as 8214.29 when a product was re-saved) for a cost
+// typed by hand, and left the product at its old GST-inclusive cost. Those rows are recognisable: the cost they hold
+// equals what the history gives WITH the GST in it, but not what it gives without. They are made to carry the true
+// running cost instead, and the product's later purchases are re-worked on top. Costs typed by hand are never touched.
+// Safe to repeat (nothing matches once repaired); a backup is made first, and without one nothing changes.
+function repairStuckCosts(db, backupDir) {
+  const TOL = 0.02;
+  const ids = db.prepare("SELECT DISTINCT product_id FROM cost_price_history WHERE source != 'purchase' OR purchase_id IS NULL").all().map(r => r.product_id);
+  if (ids.length === 0) return null;
+
+  const getHistory = db.prepare('SELECT * FROM cost_price_history WHERE product_id = ? ORDER BY changed_at, id');
+  const getLines = db.prepare(`
+    SELECT pi.quantity, COALESCE(pi.landed_unit_cost, pi.unit_cost) AS landed,
+           COALESCE(pu.gst_amount, 0) * pi.unit_cost / NULLIF((SELECT SUM(x.quantity * x.unit_cost) FROM purchase_items x WHERE x.purchase_id = pu.id), 0) AS gst_unit
+      FROM purchase_items pi JOIN purchases pu ON pu.id = pi.purchase_id
+     WHERE pi.purchase_id = ? AND pi.product_id = ?`);
+  const getProduct = db.prepare('SELECT cost_price FROM products WHERE id = ?');
+
+  // detect = false: take every typed cost as it stands (must reproduce what is recorded today)
+  // detect = true: carry the true running cost through the rounding rows
+  const walk = (productId, detect) => {
+    const hist = getHistory.all(productId);
+    let cs = null, ci = null; // running cost without GST in it / with GST in it
+    const rows = [], stuck = [];
+    for (const h of hist) {
+      if (h.source === 'purchase' && h.purchase_id) {
+        if (h.stock_before == null) return null;
+        const lines = getLines.all(h.purchase_id, productId);
+        const qty = lines.reduce((t, l) => t + l.quantity, 0);
+        if (!lines.length || qty <= 0) return null;
+        const batchC = lines.reduce((t, l) => t + l.quantity * l.landed, 0) / qty;
+        const batchI = lines.reduce((t, l) => t + l.quantity * (l.landed + (l.gst_unit || 0)), 0) / qty;
+        const after = stock => (before, batch) => stock > 0 ? (h.stock_before * before + h.quantity * batch) / stock : before;
+        const mix = after(h.stock_before + h.quantity);
+        const beforeC = cs ?? h.old_cost_price ?? 0, beforeI = ci ?? h.old_cost_price ?? 0;
+        const afterC = mix(beforeC, batchC);
+        rows.push({ id: h.id, old: beforeC, now: afterC, unit: batchC, recorded: h.new_cost_price });
+        cs = afterC; ci = mix(beforeI, batchI);
+      } else if (detect && cs != null && ci != null && Math.abs(h.new_cost_price - ci) <= TOL && Math.abs(h.new_cost_price - cs) > TOL) {
+        rows.push({ id: h.id, old: cs, now: cs, unit: h.unit_cost, recorded: h.new_cost_price });
+        stuck.push(h.id);
+      } else {
+        rows.push({ id: h.id, old: cs ?? h.old_cost_price, now: h.new_cost_price, unit: h.unit_cost, recorded: h.new_cost_price });
+        cs = ci = h.new_cost_price;
+      }
+    }
+    return { rows, cost: cs, stuck };
+  };
+
+  const fixes = [];
+  for (const productId of ids) {
+    const asRecorded = walk(productId, false);
+    const current = getProduct.get(productId);
+    if (!asRecorded || !current || Math.abs(asRecorded.cost - current.cost_price) > 0.05
+        || !asRecorded.rows.every(r => Math.abs(r.now - r.recorded) < 0.05)) continue; // history can't be trusted
+    const repaired = walk(productId, true);
+    if (repaired && repaired.stuck.length) fixes.push({ productId, ...repaired });
+  }
+  if (fixes.length === 0) return null;
+
+  const fs = require('fs');
+  const path = require('path');
+  try {
+    fs.mkdirSync(backupDir, { recursive: true });
+    const file = path.join(backupDir, `shop-before-cost-repair-${new Date().toISOString().replace(/[:.]/g, '-')}.db`);
+    db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+  } catch (e) {
+    return null;
+  }
+
+  const updHist = db.prepare('UPDATE cost_price_history SET old_cost_price = ?, new_cost_price = ?, unit_cost = ? WHERE id = ?');
+  db.transaction(() => {
+    for (const f of fixes) {
+      for (const r of f.rows) updHist.run(r.old, r.now, r.unit, r.id);
+      db.prepare('UPDATE products SET cost_price = ? WHERE id = ?').run(f.cost, f.productId);
+    }
+  })();
+  try {
+    db.prepare(`INSERT INTO activity_log (username, category, action, reference, summary) VALUES ('System', 'purchase', 'Purchase costs corrected', NULL, ?)`)
+      .run(`${fixes.length} product cost(s) that were still holding their old GST-inclusive cost were corrected. A backup was saved first.`);
+  } catch (e) { /* the log is best effort */ }
+  return { products: fixes.length };
+}
+
+module.exports = { fixGstInCost, repairStuckCosts };

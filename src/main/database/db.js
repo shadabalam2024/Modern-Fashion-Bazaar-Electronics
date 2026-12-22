@@ -382,6 +382,8 @@ class ShopDatabase {
 
     // GST paid on purchases is claimed back, so it is never part of an item's cost (fixes purchases made with it added)
     require('../gstCostFix').fixGstInCost(this.db, require('path').join(app.getPath('userData'), 'backups'));
+    // databases corrected by the first version of the above (1.0.29) can still hold a product's old GST-inclusive cost
+    require('../gstCostFix').repairStuckCosts(this.db, require('path').join(app.getPath('userData'), 'backups'));
   }
 
   prepare(sql) {
