@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import Navbar from '../../components/Navbar'
 import Sidebar from '../../components/Sidebar'
+import GstPayableTab from './GstPayableTab'
 
 const pad = (n) => String(n).padStart(2, '0')
 const dateStr = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
@@ -60,6 +61,7 @@ function Card({ label, value, tone = '', sub }) {
 }
 
 export default function LedgerPage() {
+  const [tab, setTab] = useState('ledger')
   const [from, setFrom] = useState(monthStart())
   const [to, setTo] = useState(todayStr())
   const [ledger, setLedger] = useState(null)
@@ -163,6 +165,19 @@ export default function LedgerPage() {
       <div className="flex-1 min-w-0">
         <Navbar />
         <div className="p-8">
+          <div className="flex rounded border overflow-hidden text-sm w-fit mb-6">
+            {[['ledger', 'Account'], ['gst', 'GST Payable']].map(([key, label]) => (
+              <button key={key} onClick={() => setTab(key)}
+                className={`px-4 py-2 ${tab === key ? 'bg-blue-600 text-white' : 'bg-white hover:bg-gray-50'}`}>{label}</button>
+            ))}
+          </div>
+          {tab === 'gst' ? (
+            <>
+              <h1 className="text-3xl font-bold mb-6">GST Payable</h1>
+              <GstPayableTab />
+            </>
+          ) : (
+          <>
           <div className="flex justify-between items-center mb-6">
             <h1 className="text-3xl font-bold">Account</h1>
             <div className="flex gap-3">
@@ -358,6 +373,8 @@ export default function LedgerPage() {
           <p className="text-xs text-gray-400 mt-3">
             {(filter !== 'all' || searching) && 'The balance column is the overall shop balance, not just the entries shown. '}Credit sales only count as money in once the customer pays. Purchases (including transport) count as money out on the day they are created.
           </p>
+          </>
+          )}
         </div>
       </div>
     </div>

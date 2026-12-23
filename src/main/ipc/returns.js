@@ -1,5 +1,14 @@
 const { checkPermission } = require('../session');
 
+// On a bill where GST was added on top of the prices, a line's price leaves the GST out, so a refund of the bare line
+// price would keep the customer's GST. A refund gives back what the customer paid for the piece: its share of the whole
+// bill total (after any bill discount, with the GST). 1 for bills whose prices already include GST (or carry none).
+const refundFactor = (db, invoice) => {
+  if (!invoice || invoice.gst_inclusive || !(invoice.gst_amount > 0)) return 1;
+  const sub = db.prepare('SELECT COALESCE(SUM(subtotal), 0) AS s FROM invoice_items WHERE invoice_id = ?').get(invoice.id).s;
+  return sub > 0 && invoice.total_amount > 0 ? invoice.total_amount / sub : 1;
+};
+
 module.exports = (ipcMain, db) => {
   // Get next return number
   function getNextReturnNumber() {
@@ -48,7 +57,7 @@ module.exports = (ipcMain, db) => {
         WHERE ii.invoice_id = ?
       `).all(invoiceId);
 
-      return { ...invoice, items };
+      return { ...invoice, items, refund_factor: refundFactor(db, invoice) };
     } catch (error) {
       return null;
     }
@@ -78,7 +87,9 @@ module.exports = (ipcMain, db) => {
         const getAlreadyReturned = db.prepare(`SELECT COALESCE(SUM(quantity), 0) as qty FROM return_items WHERE invoice_item_id = ?`);
         const getProduct = db.prepare('SELECT current_stock, is_custom FROM products WHERE id = ?');
 
+        const factor = refundFactor(db, invoice);   // GST on top of the prices comes back too
         let refundAmount = 0;
+        let gstRefunded = 0;
         const lines = [];
         for (const line of items) {
           const invItem = getInvoiceItem.get(line.invoiceItemId, invoiceId);
@@ -91,9 +102,10 @@ module.exports = (ipcMain, db) => {
           if (!line.restock && !line.disposition) {
             throw new Error('Select a reason (Damaged/Defective/Other) for any item that is not being restocked');
           }
-          const effectiveUnitPrice = invItem.subtotal / invItem.quantity;
+          const effectiveUnitPrice = invItem.subtotal / invItem.quantity * factor;
           const subtotal = Math.round(effectiveUnitPrice * line.quantity * 100) / 100;
           refundAmount += subtotal;
+          gstRefunded += factor > 1 ? subtotal - subtotal / factor : 0;   // the GST inside this refund
           lines.push({
             invItem, quantity: line.quantity, unitPrice: effectiveUnitPrice, subtotal,
             restock: !!line.restock, disposition: line.restock ? null : line.disposition
@@ -102,9 +114,9 @@ module.exports = (ipcMain, db) => {
 
         const returnNumber = getNextReturnNumber();
         const returnResult = db.prepare(`
-          INSERT INTO returns (return_number, invoice_id, customer_id, reason, refund_amount, refund_mode, created_by)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(returnNumber, invoiceId, invoice.customer_id, reason || null, refundAmount, refundMode, userId);
+          INSERT INTO returns (return_number, invoice_id, customer_id, reason, refund_amount, gst_refunded, refund_mode, created_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(returnNumber, invoiceId, invoice.customer_id, reason || null, refundAmount, Math.round(gstRefunded * 100) / 100, refundMode, userId);
 
         const insertReturnItem = db.prepare(`
           INSERT INTO return_items (return_id, invoice_item_id, product_id, quantity, unit_price, subtotal, restocked, disposition)

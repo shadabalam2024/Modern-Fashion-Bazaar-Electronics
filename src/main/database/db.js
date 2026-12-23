@@ -325,6 +325,7 @@ class ShopDatabase {
     addColumnIfMissing('invoices', 'gst_rate', 'REAL');
     addColumnIfMissing('invoices', 'gst_inclusive', 'INTEGER DEFAULT 0');
     addColumnIfMissing('invoices', 'invoice_type', 'TEXT');
+    addColumnIfMissing('returns', 'gst_refunded', 'REAL DEFAULT 0');  // GST inside a refund given on a bill where GST was added on top
     addColumnIfMissing('invoice_items', 'cost_landed', 'REAL');  // what one piece cost on the day it was sold (no GST)
     addColumnIfMissing('invoice_items', 'cost_gst', 'REAL');     // GST paid per piece then (counted as cost on a plain invoice)
     addColumnIfMissing('suppliers', 'gstin', 'TEXT');

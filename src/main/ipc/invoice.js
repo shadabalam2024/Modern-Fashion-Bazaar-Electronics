@@ -8,9 +8,15 @@ const { saleUnitCostSql, currentSaleCost } = require('../saleCost');
 const BILL_COST_SQL = `
   (SELECT COALESCE(SUM((ii.quantity - COALESCE((SELECT SUM(ri.quantity) FROM return_items ri WHERE ri.invoice_item_id = ii.id), 0)) * ${saleUnitCostSql('p', 'i')}), 0)
      FROM invoice_items ii JOIN products p ON p.id = ii.product_id WHERE ii.invoice_id = i.id)`;
+// The money refunded on a bill without its GST (the shop's earnings given back). Where prices include GST the GST is
+// carved out of the refund; where GST was added on top, refunds recorded the GST they contain (older ones gave back the
+// bare price, which is already without GST).
+const REFUNDED_NET_SQL = `(CASE WHEN COALESCE(i.gst_inclusive, 0) = 1
+    THEN COALESCE(i.refunded_amount, 0) * (CASE WHEN i.total_amount > 0 THEN (i.total_amount - COALESCE(i.gst_amount, 0)) / i.total_amount ELSE 1 END)
+    ELSE COALESCE(i.refunded_amount, 0) - COALESCE((SELECT SUM(r.gst_refunded) FROM returns r WHERE r.invoice_id = i.id), 0) END)`;
 const BILL_PROFIT_SQL = `
   ((i.total_amount - COALESCE(i.gst_amount, 0))
-   - COALESCE(i.refunded_amount, 0) * (CASE WHEN i.total_amount > 0 THEN (i.total_amount - COALESCE(i.gst_amount, 0)) / i.total_amount ELSE 1 END)
+   - ${REFUNDED_NET_SQL}
    - ${BILL_COST_SQL})`;
 
 module.exports = (ipcMain, db) => {

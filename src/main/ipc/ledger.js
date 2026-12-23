@@ -100,11 +100,12 @@ function computeLedger(db, from, to) {
     `).get(from, to).net;
     // A return reverses its sale like a credit note: at the taxable value, without GST. Where the
     // invoice's prices already include GST the refund includes it too, so it is carved out the same
-    // way the sale's GST was; where GST was added on top the refund is already the taxable value.
+    // way the sale's GST was; where GST was added on top the refund gives the GST back too (recorded with it), so that is taken out; older
+    // refunds on such bills gave back only the taxable value.
     const refunds = db.prepare(`
       SELECT COALESCE(SUM(CASE
         WHEN i.gst_inclusive = 1 THEN r.refund_amount / (1 + COALESCE(i.gst_rate, 0) / 100.0)
-        ELSE r.refund_amount
+        ELSE r.refund_amount - COALESCE(r.gst_refunded, 0)
       END), 0) AS total
       FROM returns r JOIN invoices i ON i.id = r.invoice_id
       WHERE DATE(r.return_date) BETWEEN ? AND ?
@@ -241,6 +242,70 @@ module.exports = (ipcMain, db) => {
 
       await workbook.xlsx.writeFile(result.filePath);
       return { success: true, filePath: result.filePath };
+    } catch (error) {
+      return { success: false, message: error.message };
+    }
+  });
+
+  // GST payable month by month (Admin only): GST collected on sales less GST given back on customer returns (output),
+  // minus GST paid on received purchases less GST that came back on supplier returns (input credit). A negative month
+  // is credit the shop can use against later months. Months are the shop's local months.
+  ipcMain.handle('get-gst-payable', (event, { from, to }) => {
+    const denied = checkPermission(event, 'admin');
+    if (denied) return denied;
+    try {
+      const months = new Map();
+      const row = (m) => {
+        if (!months.has(m)) months.set(m, { month: m, sales_ex_gst: 0, collected: 0, returned_out: 0, paid: 0, returned_in: 0 });
+        return months.get(m);
+      };
+      const inRange = (col) => `DATE(${col}, 'localtime') BETWEEN ? AND ?`;
+      const mon = (col) => `strftime('%Y-%m', ${col}, 'localtime')`;
+
+      // GST collected on bills (tax invoices only; plain bills carry none)
+      for (const r of db.prepare(`
+        SELECT ${mon('invoice_date')} AS m, SUM(total_amount - COALESCE(gst_amount, 0)) AS net, SUM(COALESCE(gst_amount, 0)) AS gst
+        FROM invoices WHERE ${inRange('invoice_date')} GROUP BY m`).all(from, to)) {
+        const x = row(r.m); x.sales_ex_gst += r.net; x.collected += r.gst;
+      }
+      // GST handed back with customer returns: where GST was added on top it was recorded with the return; where prices
+      // include GST it is carved out of the refund
+      for (const r of db.prepare(`
+        SELECT ${mon('r.return_date')} AS m,
+               SUM(CASE WHEN COALESCE(i.gst_inclusive, 0) = 1 AND COALESCE(i.gst_amount, 0) > 0
+                        THEN r.refund_amount - r.refund_amount / (1 + COALESCE(i.gst_rate, 0) / 100.0)
+                        ELSE COALESCE(r.gst_refunded, 0) END) AS gst
+        FROM returns r JOIN invoices i ON i.id = r.invoice_id WHERE ${inRange('r.return_date')} GROUP BY m`).all(from, to)) {
+        row(r.m).returned_out += r.gst;
+      }
+      // GST paid on received purchases
+      for (const r of db.prepare(`
+        SELECT ${mon('purchase_date')} AS m, SUM(COALESCE(gst_amount, 0)) AS gst
+        FROM purchases WHERE status = 'received' AND ${inRange('purchase_date')} GROUP BY m`).all(from, to)) {
+        row(r.m).paid += r.gst;
+      }
+      // GST that came back when goods went back to the supplier
+      for (const r of db.prepare(`
+        SELECT ${mon('pr.return_date')} AS m,
+               SUM(pri.quantity * pri.unit_cost * COALESCE(pu.gst_amount, 0)
+                   / NULLIF((SELECT SUM(x.quantity * COALESCE(x.landed_unit_cost, x.unit_cost)) FROM purchase_items x WHERE x.purchase_id = pu.id), 0)) AS gst
+        FROM purchase_return_items pri
+        JOIN purchase_returns pr ON pr.id = pri.return_id
+        JOIN purchases pu ON pu.id = pr.purchase_id
+        WHERE ${inRange('pr.return_date')} GROUP BY m`).all(from, to)) {
+        row(r.m).returned_in += r.gst || 0;
+      }
+
+      const rows = [...months.values()].sort((a, b) => a.month.localeCompare(b.month)).map(x => {
+        const output = x.collected - x.returned_out;
+        const input = x.paid - x.returned_in;
+        return { ...x, output, input, payable: output - input };
+      });
+      const total = rows.reduce((t, x) => {
+        for (const k of ['sales_ex_gst', 'collected', 'returned_out', 'paid', 'returned_in', 'output', 'input', 'payable']) t[k] += x[k];
+        return t;
+      }, { sales_ex_gst: 0, collected: 0, returned_out: 0, paid: 0, returned_in: 0, output: 0, input: 0, payable: 0 });
+      return { success: true, rows, total };
     } catch (error) {
       return { success: false, message: error.message };
     }

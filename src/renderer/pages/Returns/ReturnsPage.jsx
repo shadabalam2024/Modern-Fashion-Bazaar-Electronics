@@ -101,7 +101,7 @@ export default function ReturnsPage() {
   const refundTotal = selectedInvoice
     ? selectedInvoice.items.reduce((sum, item) => {
         const q = lines[item.id]?.quantity || 0
-        const effectiveUnitPrice = item.subtotal / item.quantity
+        const effectiveUnitPrice = item.subtotal / item.quantity * (selectedInvoice.refund_factor || 1)   // GST added on top of the prices is refunded too
         return sum + effectiveUnitPrice * q
       }, 0)
     : 0
@@ -242,7 +242,7 @@ export default function ReturnsPage() {
                   <tbody>
                     {selectedInvoice.items.map(item => {
                       const returnable = item.quantity - item.already_returned
-                      const effectiveUnitPrice = item.subtotal / item.quantity
+                      const effectiveUnitPrice = item.subtotal / item.quantity * (selectedInvoice.refund_factor || 1)   // GST added on top of the prices is refunded too
                       const q = lines[item.id]?.quantity || 0
                       return (
                         <tr key={item.id} className="border-b">
